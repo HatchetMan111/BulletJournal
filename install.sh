@@ -21,7 +21,7 @@
 set -Eeuo pipefail
 
 # ── App-Konstanten ──────────────────────────────────────────────────────────
-INSTALLER_VERSION="2.0.0"
+INSTALLER_VERSION="2.0.1"
 APP_NAME="BulletJournal Life-OS"
 APP_SLUG="bulletjournal"
 APP_PORT="8000"
@@ -101,6 +101,7 @@ ${APP_NAME} – Proxmox VE Installer (v${INSTALLER_VERSION})
 
 Optionen:
   --update             Vorhandene Installation aktualisieren (Daten bleiben erhalten)
+  --status             Zustand, IP, Service und HTTP der Installation prüfen
   --id N               Container-ID (Default: nächste freie ID)
   --pw PASSWORT        Passwortschutz der Web-App setzen (leer = kein Login)
   --no-pw              Passwortschutz entfernen (nur bei --update sinnvoll)
@@ -125,6 +126,7 @@ EOF
 while (($#)); do
   case "$1" in
     --update)          ACTION="update" ;;
+    --status)          ACTION="status" ;;
     --debug|-x)        set -x ;;
     --non-interactive) NON_INTERACTIVE=1 ;;
     --id)              shift; CTID="${1:-}" ;;
@@ -250,35 +252,47 @@ select_storage() {
       printf "%s %s %.1f %.1f\n", $1, $2, total / div, avail / div
     }')
 
-  local thin_pick="" thin_pick_avail="" other_pick="" other_pick_avail=""
-  local row name type total_gb avail_gb reserve_gb fits
+  local thin_pick="" thin_avail="" other_pick="" other_avail=""
+  local relax_pick="" relax_avail="" relax_left=""
+  local row name type total_gb avail_gb reserve_gb fits left
   for row in "${rows[@]}"; do
     read -r name type total_gb avail_gb <<< "$row"
     case "$type" in
       lvmthin|zfspool|btrfs)
-        # Thin-Pool nur wählen, wenn nach der Disk mind. 25 % (min. 5 GB) frei bleiben.
+        # Thin-Pool bevorzugt: nach der Disk mind. 25 % (min. 5 GB) frei.
         reserve_gb=$(LC_ALL=C awk -v t="$total_gb" 'BEGIN { r = t + 0; r = r * 0.25; if (r < 5) r = 5; printf "%.1f", r }')
         fits=$(LC_ALL=C awk -v a="$avail_gb" -v d="$DISK" -v r="$reserve_gb" \
           'BEGIN { a += 0; d += 0; r += 0; print (a - d >= r) ? "1" : "0" }')
-        ((fits)) && [[ -z "$thin_pick" ]] && { thin_pick="$name"; thin_pick_avail="$avail_gb"; }
+        if ((fits)); then
+          [[ -z "$thin_pick" ]] && { thin_pick="$name"; thin_avail="$avail_gb"; }
+        else
+          # Fallback: mindestens 5 GB müssen nach der Disk frei bleiben.
+          left=$(LC_ALL=C awk -v a="$avail_gb" -v d="$DISK" 'BEGIN { printf "%.1f", a - d }')
+          fits=$(LC_ALL=C awk -v l="$left" 'BEGIN { print (l + 0 >= 5) ? "1" : "0" }')
+          ((fits)) && [[ -z "$relax_pick" ]] && { relax_pick="$name"; relax_avail="$avail_gb"; relax_left="$left"; }
+        fi
         ;;
       dir|lvm)
-        fits=$(LC_ALL=C awk -v a="$avail_gb" -v d="$DISK" 'BEGIN { a += 0; d += 0; print (a >= d) ? "1" : "0" }')
-        ((fits)) && [[ -z "$other_pick" ]] && { other_pick="$name"; other_pick_avail="$avail_gb"; }
+        # Andere Storages: Disk + 5 GB Puffer, damit der Host nicht vollläuft.
+        fits=$(LC_ALL=C awk -v a="$avail_gb" -v d="$DISK" 'BEGIN { a += 0; d += 0; print (a - d >= 5) ? "1" : "0" }')
+        ((fits)) && [[ -z "$other_pick" ]] && { other_pick="$name"; other_avail="$avail_gb"; }
         ;;
     esac
   done
 
   if [[ -n "$thin_pick" ]]; then
     STORAGE="$thin_pick"
-    msg_info "Storage automatisch gewählt: ${STORAGE} (Thin-Pool, ${thin_pick_avail} GB frei)"
+    msg_info "Storage automatisch gewählt: ${STORAGE} (Thin-Pool, ${thin_avail} GB frei)"
   elif [[ -n "$other_pick" ]]; then
     STORAGE="$other_pick"
-    msg_info "Storage automatisch gewählt: ${STORAGE} (${other_pick_avail} GB frei)"
-    msg_info "Hinweis: Thin-Pool hatte nicht genug Platz/Reserve – daher ${STORAGE}."
+    msg_info "Storage automatisch gewählt: ${STORAGE} (${other_avail} GB frei, inkl. 5 GB Puffer)"
+  elif [[ -n "$relax_pick" ]]; then
+    STORAGE="$relax_pick"
+    msg_warn "Thin-Pool-Reserve von 25 % nicht erreichbar – wähle ${STORAGE} (${relax_avail} GB frei, nach der Disk bleiben ${relax_left} GB)."
   else
-    msg_err "Kein Storage hat genug freien Platz für ${DISK} GB (Thin-Pool zusätzlich mit 25 %/min. 5 GB Reserve)."
-    msg_info "pvesm status prüfen, aufräumen, kleineres Disk wählen oder STORAGE explizit setzen."
+    msg_err "Kein Storage hat genug freien Platz für ${DISK} GB (inkl. mind. 5 GB Reserve)."
+    pvesm status --content rootdir 2>/dev/null | sed 's/^/    /' >&2 || true
+    msg_info "Aufräumen, kleineres --disk wählen oder STORAGE explizit setzen."
     exit 1
   fi
 }
@@ -401,7 +415,7 @@ wait_for_container() {
 # ── App-Installation ────────────────────────────────────────────────────────
 install_app() {
   CURRENT_STAGE="Basis-Pakete"
-  msg_info "Installiere Basis-Pakete im Container (Python 3, Node.js, git, curl)"
+  msg_info "Installiere Basis-Pakete im Container (Python 3, Node.js, git, curl – kann einige Minuten dauern)"
   pct exec "$CTID" -- bash <<'BJ_SETUP'
 set -Eeuo pipefail
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C LANG=C
@@ -416,6 +430,8 @@ apt-get -o APT::Sandbox::User=root install -y -qq \
   -o Dpkg::Options::=--force-confnew \
   curl git ca-certificates python3 python3-venv python3-pip nodejs npm >/dev/null
 node --version
+apt-get clean
+rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
 BJ_SETUP
   msg_ok "Basis-Pakete installiert"
 
@@ -451,6 +467,8 @@ export LC_ALL=C LANG=C
 python3 -m venv "$INSTALL_DIR/venv"
 "$INSTALL_DIR/venv/bin/pip" install --quiet --upgrade pip
 "$INSTALL_DIR/venv/bin/pip" install --quiet -r "$INSTALL_DIR/requirements.txt"
+"$INSTALL_DIR/venv/bin/pip" cache purge --quiet >/dev/null 2>&1 || true
+rm -rf /root/.cache/pip
 BJ_SETUP
   msg_ok "Python-Pakete installiert"
 
@@ -465,6 +483,9 @@ if ! npm ci --no-audit --no-fund >/dev/null 2>&1; then
 fi
 npm run build
 test -f dist/index.html
+# Build-Caches entfernen, damit die Container-Disk klein bleibt
+npm cache clean --force >/dev/null 2>&1 || true
+rm -rf /root/.npm /tmp/vite-* 2>/dev/null || true
 BJ_SETUP
   msg_ok "Frontend gebaut"
 }
@@ -617,6 +638,11 @@ summary() {
   printf '  Ressourcen : %s vCPU, %s MB RAM, %s GB Disk' "$CPU" "$RAM" "$DISK"
   [[ -n "$storage_info" ]] && printf ' (%s)' "$storage_info"
   printf '\n'
+  local mac
+  mac=$(pct config "$CTID" 2>/dev/null | sed -n 's/.*hwaddr=\([^,]*\).*/\1/p' | head -n1 || true)
+  if [[ -z "$STATIC_IP" && -n "$mac" ]]; then
+    printf '  Netzwerk   : DHCP (MAC %s) – bei IP-Wechsel im Router reservieren oder --ip nutzen\n' "$mac"
+  fi
   if [[ -n "$APP_PW" ]]; then
     printf '  App-Login  : %sPasswortschutz aktiv – Passwort: %s%s\n' "$YW" "$APP_PW" "$CL"
   else
@@ -627,12 +653,46 @@ summary() {
   fi
   printf '  Daten      : %s/data (SQLite + app.password)\n' "$INSTALL_DIR"
   printf '  Logs       : pct exec %s -- journalctl -u %s -f\n' "$CTID" "$SERVICE_NAME"
+  printf '  Status     : bash -c "$(curl -fsSL https://raw.githubusercontent.com/HatchetMan111/BulletJournal/main/install.sh)" -- --status --id %s\n' "$CTID"
   printf '  Update     : bash -c "$(curl -fsSL https://raw.githubusercontent.com/HatchetMan111/BulletJournal/main/install.sh)" -- --update --id %s\n' "$CTID"
   printf '  Konsole    : pct enter %s\n' "$CTID"
   printf '\n'
+  printf '  %sWichtig:%s URL genau mit Port %s:8000 und http:// (nicht https://) öffnen.\n' "$YW" "$CL" "$APP_PORT"
   printf '  %sTipp – lokale KI (Ollama) im Container:%s\n' "$YW" "$CL"
   printf '    pct exec %s -- bash -c "curl -fsSL https://ollama.com/install.sh | sh && ollama pull llama3.2:3b"\n' "$CTID"
   printf '    Danach in der App unter Einstellungen aktivieren (URL http://127.0.0.1:11434).\n\n'
+}
+
+# ── Status ──────────────────────────────────────────────────────────────────
+status_script() {
+  CURRENT_STAGE="Status"
+  local state ip svc code
+  state=$(pct status "$CTID" 2>/dev/null | awk '{print $2}')
+  pct config "$CTID" 2>/dev/null | grep -E '^(hostname|onboot|rootfs|net0):' | sed 's/^/  /' || true
+  echo ""
+  echo "  CTID    : $CTID ($state)"
+  if [[ "$state" != "running" ]]; then
+    msg_warn "Container läuft nicht. Starten mit: pct start $CTID"
+    exit 1
+  fi
+  ip=$(pct exec "$CTID" -- hostname -I 2>/dev/null | awk '{print $1}' || true)
+  svc=$(pct exec "$CTID" -- systemctl is-active "$SERVICE_NAME" 2>/dev/null || true)
+  echo "  Service : ${svc:-unbekannt}"
+  if [[ -z "$ip" ]]; then
+    msg_err "Container hat keine IPv4-Adresse – Netzwerk/DHCP prüfen."
+    exit 1
+  fi
+  echo "  IP      : $ip"
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://${ip}:${APP_PORT}/api/health" || true)
+  echo "  HTTP    : ${code:-000} (http://${ip}:${APP_PORT}/api/health)"
+  if [[ "$svc" == "active" && "$code" == "200" ]]; then
+    msg_ok "BulletJournal läuft: http://${ip}:${APP_PORT}"
+    return 0
+  fi
+  msg_warn "Dienst antwortet nicht wie erwartet – letzte Logzeilen:"
+  pct exec "$CTID" -- systemctl status "$SERVICE_NAME" --no-pager -l 2>&1 | tail -n 15 || true
+  pct exec "$CTID" -- journalctl -u "$SERVICE_NAME" -n 30 --no-pager 2>&1 || true
+  exit 1
 }
 
 # ── Update ──────────────────────────────────────────────────────────────────
@@ -675,6 +735,24 @@ main() {
   validate_numbers
 
   printf '\n%s%s – Proxmox VE Installer v%s%s\n\n' "$GN" "$APP_NAME" "$INSTALLER_VERSION" "$CL"
+
+  if [[ "$ACTION" == "status" ]]; then
+    if [[ -z "$CTID" ]]; then
+      local status_found
+      status_found=$(find_existing_ctid || true)
+      if [[ -n "$status_found" ]]; then
+        CTID=$(head -n1 <<<"$status_found")
+      elif ((NON_INTERACTIVE)); then
+        msg_err "Für --status muss --id / CTID gesetzt sein."
+        exit 1
+      else
+        ask "Container-ID" "" CTID
+      fi
+    fi
+    pct status "$CTID" &>/dev/null || die "Container ${CTID} existiert nicht."
+    status_script
+    exit 0
+  fi
 
   if [[ "$ACTION" == "update" ]]; then
     if [[ -z "$CTID" ]]; then
@@ -738,7 +816,11 @@ main() {
     if [[ -n "$STATIC_IP" ]]; then
       ask "Gateway" "$GATEWAY" GATEWAY
     fi
-    ask "Root-Passwort für den Container (leer = generieren)" "$CT_PASSWORD" CT_PASSWORD
+    if [[ -z "$CT_PASSWORD" ]]; then
+      echo -ne "${YW}Root-Passwort für den Container (versteckt, leer = automatisch generieren): ${CL}"
+      read -rs CT_PASSWORD
+      echo ""
+    fi
     if [[ -z "$CT_PASSWORD" ]]; then
       CT_PASSWORD=$(openssl rand -base64 12)
     fi

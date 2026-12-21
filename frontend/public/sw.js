@@ -1,6 +1,6 @@
 /* BulletJournal Life-OS – schlanker Service Worker für PWA-Offline-Shell.
    API-Aufrufe und Login werden nie gecacht (immer live). */
-const CACHE = 'bj-shell-v2';
+const CACHE = 'bj-shell-v3';
 
 self.addEventListener('install', () => self.skipWaiting());
 
@@ -38,7 +38,11 @@ self.addEventListener('fetch', event => {
     caches.match(req).then(cached => {
       if (cached) return cached;
       return fetch(req).then(res => {
-        const cacheable = res.ok && (url.pathname.startsWith('/assets/') || url.pathname === '/manifest.json' || /\.(png|svg|ico)$/.test(url.pathname));
+        const ct = res.headers.get('content-type') || '';
+        const isAsset = url.pathname.startsWith('/assets/') && /javascript|css/.test(ct);
+        const isImage = /\.(png|svg|ico)$/.test(url.pathname) && /image\//.test(ct);
+        const cacheable = res.ok && !res.redirected &&
+          (isAsset || isImage || (url.pathname === '/manifest.json' && ct.includes('json')));
         if (cacheable) {
           const copy = res.clone();
           caches.open(CACHE).then(c => c.put(req, copy));

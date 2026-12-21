@@ -201,7 +201,7 @@ def migrate_schema() -> None:
 
 migrate_schema()
 
-app = FastAPI(title="BulletJournal API", version="2.0.0")
+app = FastAPI(title="BulletJournal API", version="2.0.1")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 # ── Optionaler Passwortschutz (BULLETJOURNAL_PASSWORD) ──────────────
@@ -262,7 +262,7 @@ if PASSWORD:
         path = request.url.path
         public_assets = ("/login", "/logout", "/api/login", "/api/health", "/manifest.json", "/sw.js",
                          "/favicon.ico", "/favicon-32.png", "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png")
-        if path in public_assets:
+        if path in public_assets or path.startswith("/assets/"):
             return await call_next(request)
         if _valid_session(request.cookies.get("bj_session")):
             return await call_next(request)

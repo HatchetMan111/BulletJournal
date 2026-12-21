@@ -33,6 +33,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/HatchetMan111/BulletJour
 | Option | Bedeutung |
 |---|---|
 | `--update` | Bestehende Installation aktualisieren (Code + Abhängigkeiten neu, `/opt/bulletjournal/data` bleibt erhalten) |
+| `--status` | Zustand, aktuelle IP, Service und HTTP-Check der Installation anzeigen (Diagnose bei „nicht erreichbar“) |
 | `--id N` | Container-ID (Default: nächste freie ID) |
 | `--pw PASSWORT` | App-Passwortschutz setzen (leer = kein Login) |
 | `--no-pw` | Passwortschutz bei `--update` entfernen |
@@ -221,11 +222,26 @@ In den Einstellungen der App Ollama aktivieren und URL/Modell konfigurieren.
 ## Stolpersteine (LXC)
 
 - **Erster Build** dauert ein bis drei Minuten (Node.js + Vite-Build); das Script wartet auf Service und HTTP-Endpunkte.
-- **Storage**: `local-lvm` (Thin-Pool) wird nur gewählt, wenn nach der Disk noch mind. 25 % (min. 5 GB) frei bleiben; sonst fällt das Script auf `local`/`dir` zurück. Reicht nirgends genug Platz, bricht es vor `pct create` mit klarer Meldung ab – `STORAGE=<name>` oder kleinere `--disk` helfen.
+- **Storage**: Thin-Pools (`local-lvm` & Co.) werden bevorzugt, wenn nach der Disk noch mind. 25 % (min. 5 GB) frei bleiben. Ist die 25-%-Reserve nicht erreichbar, aber es bleiben nach der Disk mind. 5 GB frei, wählt das Script den Thin-Pool mit Warnung; `dir`/`lvm` werden nur mit 5-GB-Puffer gewählt, damit der Host nicht vollläuft. Reicht nirgends genug Platz, bricht es vor `pct create` mit der `pvesm status`-Tabelle ab – `STORAGE=<name>` oder kleinere `--disk` helfen.
 - **Template**: Das Script nutzt Debian 13 (Fallback 12) passend zur Host-Architektur aus `pveam available` bzw. `local`.
-- **Passwortschutz**: Mit gesetztem App-Passwort liefert `/` einen 302 auf `/login` – das ist gewollt; `/api/health`, `/manifest.json`, `/sw.js` und Icons bleiben für Verifikation/PWA öffentlich.
+- **Passwortschutz**: Mit gesetztem App-Passwort liefert `/` einen 302 auf `/login` – das ist gewollt; `/api/health`, `/manifest.json`, `/sw.js`, Icons und die gebauten JS/CSS-Assets unter `/assets/` bleiben öffentlich (Verifikation/PWA), die API selbst nicht.
 - **Ollama** ist nicht Teil der Grundinstallation (RAM!). Optional im Container nachinstallieren (siehe oben) oder auf einem anderen Host laufen lassen und die URL in den Einstellungen setzen.
 - **Reboot-Hinweis**: Container startet dank `onboot: 1` automatisch; Service ist über systemd `enabled`.
+- **Build-Caches**: Nach dem Frontend-/Python-Build werden apt-, pip- und npm-Caches im Container geleert, damit die Disk klein bleibt.
+
+### Problem: URL „nicht erreichbar“?
+
+1. **Port prüfen:** Die App läuft auf **`http://<IP>:8000`** – genau mit `:8000` und **`http://`** (nicht `https://`). `http://<IP>:800` ist ein Tippfehler und führt zu „nicht erreichbar“.
+2. **Aktuelle IP prüfen** (der Container nutzt standardmäßig DHCP, die IP kann sich ändern):
+   ```bash
+   # Status + IP + Service + HTTP in einem Aufruf:
+   bash -c "$(curl -fsSL https://raw.githubusercontent.com/HatchetMan111/BulletJournal/main/install.sh)" -- --status --id <ID>
+   ```
+   Oder manuell: `pct status <ID>` · `pct exec <ID> -- hostname -I` · `pct exec <ID> -- systemctl status bulletjournal`
+3. **IP festnageln:** Im Router eine DHCP-Reservierung für die MAC des Containers setzen (das Install-Script zeigt die MAC in der Zusammenfassung) oder statisch installieren mit `--ip 192.168.x.y/24 --gateway 192.168.x.1`.
+4. **Container starten:** `pct start <ID>` (Autostart ist aktiv, nach einem Host-Reboot sollte er von selbst laufen).
+5. **Kein Zugriff aus dem WLAN?** Die IP `10.120.1.x` ist ggf. nur über das VPN/Proxmox-Netz erreichbar – vom selben Netz wie das Proxmox-GUI (`https://10.120.1.11:8006/`) testen.
+6. **Service down?** `pct exec <ID> -- journalctl -u bulletjournal -n 50 --no-pager` zeigt die Ursache; `--update --id <ID>` installiert den aktuellen Stand neu und behält die Daten.
 
 ---
 
