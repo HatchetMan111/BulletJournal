@@ -21,7 +21,19 @@ DATA_DIR = Path(os.getenv("BULLETJOURNAL_DATA_DIR", BASE_DIR / "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_URL = os.getenv("BULLETJOURNAL_DB_URL", f"sqlite:///{DATA_DIR / 'bulletjournal.db'}")
 
-engine = create_engine(DB_URL, connect_args={"check_same_thread": False} if DB_URL.startswith("sqlite") else {})
+from sqlalchemy import Boolean, Date, DateTime, Float, Integer, String, Text, create_engine, event, inspect, select, text
+
+if DB_URL.startswith("sqlite"):
+    engine = create_engine(DB_URL, connect_args={"check_same_thread": False, "timeout": 30})
+
+    @event.listens_for(engine, "connect")
+    def _sqlite_pragmas(dbapi_conn, _record):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA synchronous=NORMAL")
+        cur.close()
+else:
+    engine = create_engine(DB_URL)
 
 class Base(DeclarativeBase):
     pass
@@ -189,7 +201,7 @@ def migrate_schema() -> None:
 
 migrate_schema()
 
-app = FastAPI(title="BulletJournal API", version="0.1.0")
+app = FastAPI(title="BulletJournal API", version="2.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 # ── Optionaler Passwortschutz (BULLETJOURNAL_PASSWORD) ──────────────
@@ -204,18 +216,19 @@ LOGIN_HTML = """<!DOCTYPE html>
 <title>BulletJournal – Anmeldung</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📓</text></svg>">
 <style>
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#111827;font-family:Inter,system-ui,sans-serif;color:#e5e7eb}
+*{box-sizing:border-box}html,body{overflow-x:clip;overscroll-behavior-x:none}body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(120% 120% at 100% 0%,#1e293b 0%,#111827 55%);font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#e5e7eb}
 .card{background:#1f2937;border:1px solid #374151;border-radius:18px;padding:34px 30px;width:min(92vw,360px);text-align:center}
 .logo{width:52px;height:52px;border-radius:14px;background:#f4f1e8;color:#111827;display:grid;place-items:center;font-weight:800;font-size:20px;margin:0 auto 14px}
 h1{font-size:19px;margin:0 0 4px}p{color:#9ca3af;font-size:13px;margin:0 0 20px}
-input{width:100%;padding:12px 14px;border-radius:11px;border:1px solid #374151;background:#111827;color:#e5e7eb;font-size:15px;margin-bottom:12px}
-button{width:100%;padding:12px;border:0;border-radius:11px;background:#f4f1e8;color:#111827;font-weight:800;font-size:15px;cursor:pointer}
+input{width:100%;padding:12px 14px;border-radius:11px;border:1px solid #374151;background:#111827;color:#e5e7eb;font-size:16px;margin-bottom:12px}
+button{width:100%;padding:12px;border:0;border-radius:11px;background:#f4f1e8;color:#111827;font-weight:800;font-size:16px;cursor:pointer}
 button:hover{background:#fff}
+button:focus-visible,input:focus-visible{outline:2px solid #f4f1e8;outline-offset:2px}
 .err{color:#f87171;font-size:13px;min-height:18px;margin-top:10px}
 </style></head><body>
 <div class="card"><div class="logo">BJ</div><h1>BulletJournal</h1><p>Bitte mit Passwort anmelden</p>
-<input type="password" id="pw" placeholder="Passwort" autofocus>
-<button onclick="go()">Anmelden</button><div class="err" id="err"></div></div>
+<input type="password" id="pw" placeholder="Passwort" autocomplete="current-password" autofocus aria-label="Passwort">
+<button type="button" onclick="go()">Anmelden</button><div class="err" id="err"></div></div>
 <script>
 const pw=document.getElementById('pw'),err=document.getElementById('err');
 function go(){fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pw.value})})
@@ -247,7 +260,9 @@ if PASSWORD:
     @app.middleware("http")
     async def auth_middleware(request, call_next):
         path = request.url.path
-        if path in ("/login", "/logout", "/api/login", "/api/health"):
+        public_assets = ("/login", "/logout", "/api/login", "/api/health", "/manifest.json", "/sw.js",
+                         "/favicon.ico", "/favicon-32.png", "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png")
+        if path in public_assets:
             return await call_next(request)
         if _valid_session(request.cookies.get("bj_session")):
             return await call_next(request)
@@ -283,6 +298,18 @@ AREAS = [
     ("learning", "Lernen & Entwicklung"), ("inspiration", "Inspiration & Kreativität"),
     ("environment", "Umgebung & Lebensqualität"), ("meaning", "Sinn, Werte & Vision"),
 ]
+AREA_IDS = {a for a, _ in AREAS}
+HORIZONS = ("1y", "5y", "10y")
+PROJECT_STATUSES = ("planned", "active", "done")
+JOURNAL_CATEGORIES = ("note", "idea", "insight", "gratitude")
+
+
+def _clean_title(v: str | None, what: str = "Titel") -> str:
+    title = (v or "").strip()
+    if not title:
+        raise HTTPException(400, f"{what} darf nicht leer sein")
+    return title[:255]
+
 
 def _parse_number(v: Any) -> float | None:
     """Tolerant parsen: '' -> None, '7,5' -> 7.5, Muell -> None."""
@@ -499,10 +526,14 @@ def dashboard(recent_days: int = Query(7, ge=1, le=60)):
         today_entry = db.scalar(select(DailyEntry).where(DailyEntry.day == day_today))
         yesterday_entry = db.scalar(select(DailyEntry).where(DailyEntry.day == day_yesterday))
         recent = db.scalars(select(DailyEntry).where(DailyEntry.day >= start).order_by(DailyEntry.day)).all()
-        custom_total = len(db.scalars(select(CheckItem).where(CheckItem.active == True)).all())
+        active_checks = db.scalars(select(CheckItem).where(CheckItem.active == True)).all()
+        active_ids = {c.id for c in active_checks}
+        custom_total = len(active_checks)
         done_custom = 0
         if yesterday_entry:
-            done_custom = len(db.scalars(select(DailyCheckDone).where(DailyCheckDone.day == day_yesterday, DailyCheckDone.done == True)).all())
+            done_rows = db.scalars(select(DailyCheckDone.check_id).where(
+                DailyCheckDone.day == day_yesterday, DailyCheckDone.done == True)).all()
+            done_custom = len(set(done_rows) & active_ids)
     done_fixed = 0
     if yesterday_entry:
         done_fixed = sum(bool(getattr(yesterday_entry, f)) for f in ("running", "strength_training", "reading_30min", "self_cooked", "new_person", "new_customer"))
@@ -528,7 +559,14 @@ def list_goals():
 @app.post("/api/goals")
 def create_goal(payload: GoalIn):
     with Session(engine) as db:
-        goal = Goal(**payload.model_dump())
+        goal = Goal(
+            title=_clean_title(payload.title, "Ziel"),
+            description=payload.description,
+            horizon=payload.horizon if payload.horizon in HORIZONS else "1y",
+            area=payload.area if payload.area in AREA_IDS else "meaning",
+            year=payload.year,
+            progress=payload.progress,
+        )
         db.add(goal); db.commit(); db.refresh(goal)
         return serialize(goal)
 
@@ -538,10 +576,31 @@ def update_goal(item_id: int, payload: GoalUpdate):
         goal = db.get(Goal, item_id)
         if not goal:
             raise HTTPException(404, "Goal not found")
-        for key, value in payload.model_dump(exclude_unset=True).items():
+        updates = payload.model_dump(exclude_unset=True)
+        if "title" in updates:
+            updates["title"] = _clean_title(updates["title"], "Ziel")
+        for nullable in ("progress", "active", "horizon", "area"):
+            if nullable in updates and updates[nullable] is None:
+                updates.pop(nullable)
+        if "horizon" in updates and updates["horizon"] not in HORIZONS:
+            updates.pop("horizon")
+        if "area" in updates and updates["area"] not in AREA_IDS:
+            updates.pop("area")
+        for key, value in updates.items():
             setattr(goal, key, value)
         db.commit(); db.refresh(goal)
         return serialize(goal)
+
+@app.delete("/api/goals/{item_id}")
+def delete_goal(item_id: int):
+    with Session(engine) as db:
+        goal = db.get(Goal, item_id)
+        if not goal:
+            raise HTTPException(404, "Goal not found")
+        for row in db.scalars(select(DailyProgress).where(DailyProgress.kind == "goal", DailyProgress.ref_id == item_id)).all():
+            db.delete(row)
+        db.delete(goal); db.commit()
+    return {"deleted": item_id}
 
 @app.get("/api/projects")
 def list_projects():
@@ -551,7 +610,14 @@ def list_projects():
 @app.post("/api/projects")
 def create_project(payload: ProjectIn):
     with Session(engine) as db:
-        project = Project(**payload.model_dump())
+        project = Project(
+            title=_clean_title(payload.title, "Projekt"),
+            description=payload.description,
+            area=payload.area if payload.area in AREA_IDS else "work",
+            progress=payload.progress,
+            status=payload.status if payload.status in PROJECT_STATUSES else "active",
+            next_action=(payload.next_action or "").strip() or None,
+        )
         db.add(project); db.commit(); db.refresh(project)
         return serialize(project)
 
@@ -561,10 +627,32 @@ def update_project(item_id: int, payload: ProjectUpdate):
         project = db.get(Project, item_id)
         if not project:
             raise HTTPException(404, "Project not found")
-        for key, value in payload.model_dump(exclude_unset=True).items():
+        updates = payload.model_dump(exclude_unset=True)
+        if "title" in updates:
+            updates["title"] = _clean_title(updates["title"], "Projekt")
+        if "progress" in updates and updates["progress"] is None:
+            updates.pop("progress")
+        if "status" in updates and updates["status"] not in PROJECT_STATUSES:
+            raise HTTPException(400, f"Ungültiger Status: {updates['status']}")
+        if "area" in updates and updates["area"] not in AREA_IDS:
+            updates.pop("area")
+        if "next_action" in updates and updates["next_action"] is not None:
+            updates["next_action"] = updates["next_action"].strip() or None
+        for key, value in updates.items():
             setattr(project, key, value)
         db.commit(); db.refresh(project)
         return serialize(project)
+
+@app.delete("/api/projects/{item_id}")
+def delete_project(item_id: int):
+    with Session(engine) as db:
+        project = db.get(Project, item_id)
+        if not project:
+            raise HTTPException(404, "Project not found")
+        for row in db.scalars(select(DailyProgress).where(DailyProgress.kind == "project", DailyProgress.ref_id == item_id)).all():
+            db.delete(row)
+        db.delete(project); db.commit()
+    return {"deleted": item_id}
 
 @app.get("/api/visions")
 def list_visions():
@@ -573,6 +661,8 @@ def list_visions():
 
 @app.put("/api/visions")
 def save_vision(payload: VisionIn):
+    if payload.horizon not in HORIZONS:
+        raise HTTPException(400, "Unbekannter Horizont")
     with Session(engine) as db:
         vision = db.scalar(select(Vision).where(Vision.horizon == payload.horizon))
         if not vision:
@@ -589,8 +679,17 @@ def list_trackers():
 
 @app.post("/api/trackers")
 def create_tracker(payload: TrackerIn):
+    name = (payload.name or "").strip()
+    if not name:
+        raise HTTPException(400, "Name darf nicht leer sein")
     with Session(engine) as db:
-        tracker = Tracker(**payload.model_dump())
+        tracker = Tracker(
+            name=name[:100],
+            kind=payload.kind if payload.kind in ("boolean", "number") else "boolean",
+            unit=payload.unit,
+            target=payload.target,
+            area=payload.area if payload.area in AREA_IDS else "health",
+        )
         db.add(tracker); db.commit(); db.refresh(tracker)
         return serialize(tracker)
 
@@ -601,10 +700,23 @@ def list_journal(limit: int = Query(50, ge=1, le=500)):
 
 @app.post("/api/journal")
 def create_journal(payload: JournalIn):
+    content = (payload.content or "").strip()
+    if not content:
+        raise HTTPException(400, "Eintrag darf nicht leer sein")
+    category = payload.category if payload.category in JOURNAL_CATEGORIES else "note"
     with Session(engine) as db:
-        item = JournalEntry(**payload.model_dump())
+        item = JournalEntry(day=payload.day, category=category, content=content)
         db.add(item); db.commit(); db.refresh(item)
         return serialize(item)
+
+@app.delete("/api/journal/{item_id}")
+def delete_journal(item_id: int):
+    with Session(engine) as db:
+        item = db.get(JournalEntry, item_id)
+        if not item:
+            raise HTTPException(404, "Journal entry not found")
+        db.delete(item); db.commit()
+    return {"deleted": item_id}
 
 @app.get("/api/matrix")
 def list_matrix():
@@ -614,8 +726,9 @@ def list_matrix():
 
 @app.post("/api/matrix")
 def create_matrix_item(payload: MatrixIn):
+    title = _clean_title(payload.title, "Aufgabe")
     with Session(engine) as db:
-        item = MatrixItem(**payload.model_dump())
+        item = MatrixItem(title=title, note=payload.note, quadrant=payload.quadrant, kind=payload.kind)
         db.add(item); db.commit(); db.refresh(item)
         return serialize(item)
 
@@ -625,7 +738,10 @@ def update_matrix_item(item_id: int, payload: MatrixUpdate):
         item = db.get(MatrixItem, item_id)
         if not item:
             raise HTTPException(404, "Matrix item not found")
-        for key, value in payload.model_dump(exclude_unset=True).items():
+        updates = payload.model_dump(exclude_unset=True)
+        if "title" in updates:
+            updates["title"] = _clean_title(updates["title"], "Aufgabe")
+        for key, value in updates.items():
             setattr(item, key, value)
         db.commit(); db.refresh(item)
         return serialize(item)
@@ -641,11 +757,23 @@ def delete_matrix_item(item_id: int):
 
 class CheckIn(BaseModel):
     name: str
-    icon: str = "✓"
+    icon: str | None = None
 
 class CheckToggleIn(BaseModel):
     check_id: int
     done: bool
+
+
+def _split_check_name(raw_name: str, raw_icon: str | None) -> tuple[str, str]:
+    """Zieht ein fuehrendes Emoji aus dem Namen in die Icon-Spalte,
+    z.B. '🧘 Meditiert' -> ('Meditiert', '🧘')."""
+    name = (raw_name or "").strip()
+    icon = (raw_icon or "").strip()
+    if name and not icon:
+        parts = name.split(maxsplit=1)
+        if len(parts) == 2 and len(parts[0]) <= 8 and not any(ch.isalnum() for ch in parts[0]):
+            icon, name = parts[0], parts[1].strip()
+    return name[:120], (icon or "✓")[:8]
 
 @app.get("/api/checks")
 def list_checks():
@@ -655,8 +783,11 @@ def list_checks():
 
 @app.post("/api/checks")
 def create_check(payload: CheckIn):
+    name, icon = _split_check_name(payload.name, payload.icon)
+    if not name:
+        raise HTTPException(400, "Name darf nicht leer sein")
     with Session(engine) as db:
-        item = CheckItem(name=payload.name.strip()[:120], icon=payload.icon.strip()[:4] or "✓")
+        item = CheckItem(name=name, icon=icon)
         db.add(item); db.commit(); db.refresh(item)
         return serialize(item)
 
@@ -679,6 +810,8 @@ def checks_for_day(day: date):
 @app.put("/api/checks/{day}")
 def toggle_check(day: date, payload: CheckToggleIn):
     with Session(engine) as db:
+        if not db.scalar(select(CheckItem).where(CheckItem.id == payload.check_id, CheckItem.active == True)):
+            raise HTTPException(404, "Check not found")
         row = db.scalar(select(DailyCheckDone).where(DailyCheckDone.day == day, DailyCheckDone.check_id == payload.check_id))
         if not row:
             row = DailyCheckDone(day=day, check_id=payload.check_id, done=payload.done)
@@ -750,12 +883,18 @@ def export_data():
     with Session(engine) as db:
         payload = {
             "exported_at": datetime.utcnow().isoformat(),
-            "daily_entries": [serialize(x) for x in db.scalars(select(DailyEntry)).all()],
+            "version": app.version,
+            "daily_entries": [serialize(x) for x in db.scalars(select(DailyEntry).order_by(DailyEntry.day)).all()],
             "goals": [serialize(x) for x in db.scalars(select(Goal)).all()],
             "projects": [serialize(x) for x in db.scalars(select(Project)).all()],
             "visions": [serialize(x) for x in db.scalars(select(Vision)).all()],
             "trackers": [serialize(x) for x in db.scalars(select(Tracker)).all()],
             "journal": [serialize(x) for x in db.scalars(select(JournalEntry)).all()],
+            "matrix_items": [serialize(x) for x in db.scalars(select(MatrixItem)).all()],
+            "check_items": [serialize(x) for x in db.scalars(select(CheckItem)).all()],
+            "daily_checks_done": [serialize(x) for x in db.scalars(select(DailyCheckDone)).all()],
+            "daily_progress": [serialize(x) for x in db.scalars(select(DailyProgress)).all()],
+            "settings": {x.key: x.value for x in db.scalars(select(Settings)).all()},
         }
     out = DATA_DIR / "bulletjournal-export.json"
     out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -774,17 +913,21 @@ def get_ollama_settings():
 
 @app.put("/api/ollama/settings")
 def save_ollama_settings(payload: OllamaSettings):
+    url = payload.url.strip().rstrip("/")
+    if not (url.startswith("http://") or url.startswith("https://")):
+        raise HTTPException(400, "Ollama-URL muss mit http:// oder https:// beginnen")
     with Session(engine) as db:
         values = {
-            "ollama_enabled": str(payload.enabled).lower(), "ollama_url": payload.url.rstrip("/"),
-            "ollama_model": payload.model, "ollama_include_sensitive": str(payload.include_sensitive).lower()
+            "ollama_enabled": str(payload.enabled).lower(), "ollama_url": url,
+            "ollama_model": payload.model.strip() or "llama3.2:3b",
+            "ollama_include_sensitive": str(payload.include_sensitive).lower()
         }
         for key, value in values.items():
             item = db.get(Settings, key)
             if not item: db.add(Settings(key=key, value=value))
             else: item.value = value
         db.commit()
-    return payload.model_dump()
+    return {**payload.model_dump(), "url": url, "model": values["ollama_model"]}
 
 async def build_context(day: date, include_sensitive: bool = False) -> dict[str, Any]:
     with Session(engine) as db:
@@ -792,17 +935,27 @@ async def build_context(day: date, include_sensitive: bool = False) -> dict[str,
         previous = db.scalars(select(DailyEntry).where(DailyEntry.day < day).order_by(DailyEntry.day.desc()).limit(30)).all()
         goals = db.scalars(select(Goal).where(Goal.active == True)).all()
         projects = db.scalars(select(Project).where(Project.status == "active")).all()
+        checks = db.scalars(select(CheckItem).where(CheckItem.active == True).order_by(CheckItem.id)).all()
+        done_ids = set(db.scalars(select(DailyCheckDone.check_id).where(
+            DailyCheckDone.day == day, DailyCheckDone.done == True)).all())
     if not entry:
         raise HTTPException(404, "No daily entry for this date")
     data = serialize(entry)
     if not include_sensitive:
         data["trade_note"] = None
-    return {"today": data, "previous_30_days": [serialize(x) for x in previous], "goals": [serialize(x) for x in goals], "projects": [serialize(x) for x in projects]}
+    return {
+        "today": data,
+        "previous_30_days": [serialize(x) for x in previous],
+        "goals": [serialize(x) for x in goals],
+        "projects": [serialize(x) for x in projects],
+        "custom_checks": [{"name": c.name, "done": c.id in done_ids} for c in checks],
+    }
 
 @app.get("/api/ollama/models")
 async def list_ollama_models():
     """Lists the models actually loaded on the Ollama server so that one
-    can be selected in the UI instead of typing a name blindly."""
+    can be selected in the UI instead of typing a name blindly.
+    Unerreichbares Ollama ist kein Serverfehler -> 200 mit leerer Liste."""
     settings = get_ollama_settings()
     try:
         async with httpx.AsyncClient(timeout=8) as client:
@@ -810,8 +963,9 @@ async def list_ollama_models():
             response.raise_for_status()
             data = response.json()
     except Exception as exc:
-        raise HTTPException(502, f"Ollama nicht erreichbar unter {settings['url']}: {exc}")
-    return {"url": settings["url"], "models": sorted(m.get("name", "") for m in data.get("models", []) if m.get("name"))}
+        return {"url": settings["url"], "models": [], "reachable": False, "detail": str(exc)[:300]}
+    models = sorted(m.get("name", "") for m in data.get("models", []) if m.get("name"))
+    return {"url": settings["url"], "models": models, "reachable": True}
 
 class ModelCheckIn(BaseModel):
     model: str | None = None
@@ -861,7 +1015,7 @@ if DIST.exists():
 
     @app.get("/{path:path}")
     def frontend(path: str):
-        if path.startswith("api/"):
+        if path == "api" or path.startswith("api/"):
             raise HTTPException(404, "Not found")
         candidate = (DIST / path).resolve()
         if candidate.is_file() and candidate.is_relative_to(_DIST_ROOT):

@@ -1,9 +1,9 @@
 import React, {useEffect, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
-  Activity, BookOpen, Brain, Calendar, Check, ChevronDown, ChevronRight, CirclePlus, Columns3,
-  Compass, Dumbbell, Droplets, Home, LayoutGrid, ListTodo, LogOut, Moon, MoreHorizontal, RefreshCw,
-  Save, Sparkles, Target, TrendingUp, Wallet, X
+  Activity, ArrowRight, BookOpen, Brain, Calendar, Check, ChevronDown, ChevronLeft, ChevronRight,
+  CirclePlus, Columns3, Compass, Dumbbell, Droplets, Home, LayoutGrid, ListTodo, LogOut, Moon,
+  MoreHorizontal, RefreshCw, Save, Sparkles, Target, Trash2, TrendingUp, Wallet, X
 } from 'lucide-react';
 import './styles.css';
 
@@ -13,14 +13,13 @@ const API = '/api';
 function fmtISO(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 const today = fmtISO(new Date());
 function addDays(dayStr, n) { const d = new Date(dayStr + 'T12:00:00'); d.setDate(d.getDate() + n); return fmtISO(d); }
-// Akzeptiert both 7.5 and 7,5 (deutsche Schreibweise)
+// Akzeptiert 7.5 und 7,5 (deutsche Schreibweise)
 function num(v) { if (v == null) return null; const s = String(v).trim().replace(',', '.'); if (s === '') return null; const n = Number(s); return Number.isFinite(n) ? n : null; }
-// Anzeige mit deutschem Komma; Eingabefelder behalten den Rohtext
-// (Konvertierung passiert erst im Backend beim Speichern - sonst wird
-//  das Komma beim Tippen sofort verschluckt: "7," -> 7 -> "75")
+// Anzeige mit deutschem Komma; Eingabefelder behalten beim Tippen den Rohtext
 function showNum(v) { if (v == null || v === '') return ''; return String(v).replace('.', ','); }
 function formatDate(v) { return new Date(v + 'T12:00:00').toLocaleDateString('de-DE', {day: '2-digit', month: 'long', year: 'numeric'}); }
 function formatShort(v) { return new Date(v + 'T12:00:00').toLocaleDateString('de-DE', {day: '2-digit', month: '2-digit'}); }
+function clampPct(v) { const n = num(v); return n == null ? 0 : Math.max(0, Math.min(100, Math.round(n))); }
 
 const moods = ['😞', '😕', '😐', '🙂', '😄', '🤩'];
 const nav = [
@@ -29,63 +28,148 @@ const nav = [
   ['matrix', 'Matrix', LayoutGrid], ['vision', 'Vision', Compass], ['analytics', 'Auswertung', Activity],
   ['insights', 'Trends', TrendingUp], ['settings', 'Einstellungen', Sparkles]
 ];
+const PAGE_IDS = new Set(nav.map(n => n[0]));
+const HORIZON_LABELS = {'1y': '1 Jahr', '5y': '5 Jahre', '10y': '10 Jahre'};
+const STATUS_LABELS = {planned: 'Geplant', active: 'In Arbeit', done: 'Erledigt'};
+const CATEGORY_LABELS = {note: 'Notiz', idea: 'Idee', insight: 'Erkenntnis', gratitude: 'Dankbarkeit'};
 
+function pageFromHash() {
+  try {
+    const h = decodeURIComponent(window.location.hash.replace(/^#\/?/, ''));
+    return PAGE_IDS.has(h) ? h : 'today';
+  } catch (e) { return 'today'; }
+}
+
+// ---- API helper: klare Fehlermeldungen + 401 -> Login ----------------
 async function api(path, opts = {}) {
-  const r = await fetch(API + path, {headers: {'Content-Type': 'application/json', ...(opts.headers || {})}, ...opts});
-  if (!r.ok) throw new Error(await r.text());
-  return r.json();
+  const {headers, ...rest} = opts;
+  let r;
+  try {
+    r = await fetch(API + path, {headers: {'Content-Type': 'application/json', ...(headers || {})}, ...rest});
+  } catch (e) {
+    throw new Error('Server nicht erreichbar');
+  }
+  if (r.status === 401) {
+    if (!window.location.pathname.startsWith('/login')) window.location.href = '/login';
+    throw new Error('Anmeldung abgelaufen – bitte neu anmelden');
+  }
+  if (!r.ok) {
+    let detail = '';
+    try {
+      const j = await r.json();
+      detail = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail || j);
+    } catch (e) { detail = await r.text().catch(() => ''); }
+    throw new Error(detail || ('Serverfehler HTTP ' + r.status));
+  }
+  const ct = r.headers.get('content-type') || '';
+  return ct.includes('json') ? r.json() : r.text();
+}
+
+// ---- Toast-Bus (einfach, ohne Context-Boilerplate) --------------------
+function toast(msg, kind = 'ok') {
+  window.dispatchEvent(new CustomEvent('bj-toast', {detail: {msg, kind}}));
 }
 
 // ---- small building blocks --------------------------------------------
-function Card({children, className = ''}) { return <section className={'card ' + className}>{children}</section>; }
+function Card({children, className = '', ...rest}) { return <section className={'card ' + className} {...rest}>{children}</section>; }
 function Field({label, children}) { return <label className="field"><span>{label}</span>{children}</label>; }
 function Toggle({label, value, onChange}) {
-  return <button type="button" className={'toggle ' + (value ? 'on' : '')} onClick={() => onChange(!value)}>
-    <span>{value ? '✓' : '○'}</span>{label}
+  return <button type="button" aria-pressed={!!value} className={'toggle ' + (value ? 'on' : '')} onClick={() => onChange(!value)}>
+    <span className="tick">{value ? '✓' : '○'}</span>{label}
   </button>;
+}
+function Empty({children}) { return <div className="empty-inline">{children}</div>; }
+
+// Text-Input, das erst beim Blur/Enter speichert (kein Request pro Tastendruck)
+function InlineInput({value, onCommit, placeholder}) {
+  const [text, setText] = useState(value || '');
+  useEffect(() => { setText(value || ''); }, [value]);
+  const commit = () => {
+    const next = text.trim();
+    if (next !== (value || '').trim()) onCommit(next);
+  };
+  return <input className="inline-input" value={text} placeholder={placeholder}
+    onChange={e => setText(e.target.value)}
+    onBlur={commit}
+    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } }}/>;
 }
 
 // =========================================================================
 // App
 // =========================================================================
 function App() {
-  const [page, setPage] = useState('today');
+  const [page, setPageState] = useState(pageFromHash);
   const [entry, setEntry] = useState({day: today});
   const [yesterdayEntry, setYesterdayEntry] = useState(null);
+  const [checksYesterday, setChecksYesterday] = useState(null);
   const [recent, setRecent] = useState([]);
   const [loadingDashboard, setLoadingDashboard] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [insights, setInsights] = useState(null);
-  const [toast, setToast] = useState('');
-  const [editorDay, setEditorDay] = useState(null); // date string when the day-editor modal is open
+  const [toastState, setToastState] = useState(null);
+  const [editorDay, setEditorDay] = useState(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [authOn, setAuthOn] = useState(false);
 
+  const setPage = (id) => {
+    if (!PAGE_IDS.has(id)) return;
+    if (window.location.hash !== '#' + id) window.history.pushState(null, '', '#' + id);
+    setPageState(id);
+    window.scrollTo(0, 0);
+  };
+
+  useEffect(() => {
+    const onHash = () => setPageState(pageFromHash());
+    window.addEventListener('hashchange', onHash);
+    window.addEventListener('popstate', onHash);
+    return () => { window.removeEventListener('hashchange', onHash); window.removeEventListener('popstate', onHash); };
+  }, []);
+
   useEffect(() => { fetch('/api/health').then(r => r.json()).then(d => setAuthOn(!!d.auth)).catch(() => {}); }, []);
+
+  useEffect(() => {
+    const onToast = e => setToastState(e.detail);
+    window.addEventListener('bj-toast', onToast);
+    return () => window.removeEventListener('bj-toast', onToast);
+  }, []);
+  useEffect(() => {
+    if (!toastState) return;
+    const t = setTimeout(() => setToastState(null), 3200);
+    return () => clearTimeout(t);
+  }, [toastState]);
 
   const loadDashboard = () => {
     setLoadingDashboard(true);
     return api('/dashboard?recent_days=7')
-      .then(d => { setEntry(d.today); setYesterdayEntry(d.yesterday); setRecent(d.recent); })
-      .catch(() => {})
+      .then(d => {
+        setEntry(d.today);
+        setYesterdayEntry(d.yesterday);
+        setChecksYesterday(d.checks_yesterday || null);
+        setRecent(d.recent);
+      })
+      .catch(e => toast('Dashboard konnte nicht geladen werden: ' + e.message, 'err'))
       .finally(() => setLoadingDashboard(false));
   };
 
   useEffect(() => { loadDashboard(); }, []);
-  useEffect(() => { if (toast) { const t = setTimeout(() => setToast(''), 2500); return () => clearTimeout(t); } }, [toast]);
-  useEffect(() => { if (page === 'insights') loadInsights(); }, [page]);
 
   const update = (k, v) => setEntry(e => ({...e, [k]: v}));
 
   const save = async () => {
-    await api('/daily', {method: 'PUT', body: JSON.stringify(entry)});
-    setSaved(true);
-    setToast('Tag gespeichert');
-    setTimeout(() => setSaved(false), 1500);
-    loadDashboard();
+    setSaving(true);
+    try {
+      const savedEntry = await api('/daily', {method: 'PUT', body: JSON.stringify(entry)});
+      setEntry(savedEntry);
+      setSaved(true);
+      toast('Tag gespeichert');
+      setTimeout(() => setSaved(false), 1600);
+      loadDashboard();
+    } catch (e) {
+      toast('Speichern fehlgeschlagen: ' + e.message, 'err');
+    } finally {
+      setSaving(false);
+    }
   };
-
-  const loadInsights = () => api('/insights?days=30').then(setInsights);
 
   const toggleTop3Done = async (n) => {
     if (!yesterdayEntry) return;
@@ -97,30 +181,36 @@ function App() {
       await api('/daily', {method: 'PUT', body: JSON.stringify(updated)});
     } catch (e) {
       setYesterdayEntry(previous);
-      setToast('Konnte nicht gespeichert werden');
+      toast('Konnte nicht gespeichert werden: ' + e.message, 'err');
     }
   };
 
   const openEditor = (day) => setEditorDay(day);
   const closeEditor = () => setEditorDay(null);
-  const onEditorSaved = () => { closeEditor(); setToast('Tag gespeichert'); loadDashboard(); };
+  const onEditorSaved = () => { closeEditor(); toast('Tag gespeichert'); loadDashboard(); };
 
   return <div className="app">
     <aside className="sidebar">
       <div className="brand"><div className="logo">BJ</div><div><b>BulletJournal</b><small>Life OS</small></div></div>
-      {nav.map(([id, label, Icon]) => <button key={id} className={page === id ? 'nav active' : 'nav'} onClick={() => setPage(id)}><Icon size={19}/>{label}</button>)}
+      <nav className="sidenav" aria-label="Hauptnavigation">
+        {nav.map(([id, label, Icon]) => <button key={id} type="button" aria-current={page === id ? 'page' : undefined}
+          className={page === id ? 'nav active' : 'nav'} onClick={() => setPage(id)}><Icon size={19}/>{label}</button>)}
+      </nav>
       <div className="sidebar-foot">{authOn ? <a className="slogout" href="/logout"><LogOut size={13}/> Abmelden</a> : 'lokal · privat · PWA'}</div>
     </aside>
     <main>
       <header>
-        <div><span className="eyebrow">{new Date().toLocaleDateString('de-DE', {weekday: 'long'})}</span><h1>{pageTitle(page)}</h1></div>
+        <div>
+          <span className="eyebrow">{new Date().toLocaleDateString('de-DE', {weekday: 'long'})} · {formatDate(today)}</span>
+          <h1>{pageTitle(page)}</h1>
+        </div>
         <div className="header-actions">
-          <button className="primary newday-btn" onClick={() => openEditor(today)}><CirclePlus size={18}/> Neuer Tag</button>
-          <button className="iconbtn" onClick={() => setPage('settings')}><Sparkles size={18}/></button>
+          <button type="button" className="primary newday-btn" onClick={() => openEditor(today)}><CirclePlus size={18}/> Neuer Tag</button>
+          <button type="button" className="iconbtn" title="Einstellungen" aria-label="Einstellungen" onClick={() => setPage('settings')}><Sparkles size={18}/></button>
         </div>
       </header>
-      {page === 'today' && <Today entry={entry} update={update} save={save} saved={saved} setPage={setPage}
-        yesterdayEntry={yesterdayEntry} onToggleTop3={toggleTop3Done} recent={recent}
+      {page === 'today' && <Today entry={entry} update={update} save={save} saving={saving} saved={saved} setPage={setPage}
+        yesterdayEntry={yesterdayEntry} checksYesterday={checksYesterday} onToggleTop3={toggleTop3Done} recent={recent}
         loading={loadingDashboard} onOpenEditor={openEditor}/>}
       {page === 'overview' && <Overview/>}
       {page === 'journal' && <Journal/>}
@@ -130,21 +220,25 @@ function App() {
       {page === 'matrix' && <Matrix/>}
       {page === 'vision' && <Vision/>}
       {page === 'analytics' && <Analytics/>}
-      {page === 'insights' && <Insights data={insights}/>}
-      {page === 'settings' && <Settings/>}
+      {page === 'insights' && <Insights/>}
+      {page === 'settings' && <Settings authOn={authOn}/>}
     </main>
-    <nav className="bottom-nav">
-      {nav.slice(0, 5).map(([id, label, Icon]) => <button key={id} className={page === id ? 'active' : ''} onClick={() => setPage(id)}><Icon size={18}/><small>{label}</small></button>)}
-      <button className={nav.slice(5).some(([id]) => id === page) ? 'active' : ''} onClick={() => setMoreOpen(true)}><MoreHorizontal size={18}/><small>Mehr</small></button>
+    <nav className="bottom-nav" aria-label="Mobile Navigation">
+      {nav.slice(0, 5).map(([id, label, Icon]) => <button key={id} type="button" className={page === id ? 'active' : ''}
+        aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}><Icon size={18}/><small>{label}</small></button>)}
+      <button type="button" className={nav.slice(5).some(([id]) => id === page) ? 'active' : ''} onClick={() => setMoreOpen(true)}>
+        <MoreHorizontal size={18}/><small>Mehr</small>
+      </button>
     </nav>
     {moreOpen && <div className="sheet-overlay" onClick={() => setMoreOpen(false)}>
-      <div className="sheet" onClick={e => e.stopPropagation()}>
+      <div className="sheet" role="dialog" aria-modal="true" aria-label="Weitere Bereiche" onClick={e => e.stopPropagation()}>
         <div className="shead">Weitere Bereiche</div>
-        {nav.slice(5).map(([id, label, Icon]) => <button key={id} className={page === id ? 'active' : ''} onClick={() => { setPage(id); setMoreOpen(false); }}><Icon size={19}/>{label}</button>)}
+        {nav.slice(5).map(([id, label, Icon]) => <button key={id} type="button" className={page === id ? 'active' : ''}
+          onClick={() => { setPage(id); setMoreOpen(false); }}><Icon size={19}/>{label}</button>)}
         {authOn && <a className="sheet-logout" href="/logout"><LogOut size={19}/>Abmelden</a>}
       </div>
     </div>}
-    {toast && <div className="toast">{toast}</div>}
+    {toastState && <div className={'toast' + (toastState.kind === 'err' ? ' toast-err' : '')} role="status" aria-live="polite">{toastState.msg}</div>}
     {editorDay && <DayEditorModal initialDay={editorDay} onClose={closeEditor} onSaved={onEditorSaved}/>}
   </div>;
 }
@@ -156,25 +250,64 @@ function pageTitle(page) {
 // =========================================================================
 // Today dashboard
 // =========================================================================
-function Today({entry, update, save, setPage, saved, yesterdayEntry, onToggleTop3, recent, loading, onOpenEditor}) {
+function BriefingCard({day}) {
+  const [enabled, setEnabled] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [text, setText] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => {
+    api('/ollama/settings').then(s => setEnabled(!!s.enabled)).catch(() => setEnabled(false));
+  }, [day]);
+  const run = async () => {
+    setBusy(true); setError(''); setText('');
+    try {
+      const r = await api('/ollama/briefing/' + day, {method: 'POST'});
+      setText(r.response || 'Keine Antwort erhalten.');
+    } catch (e) {
+      const msg = e.message === 'No daily entry for this date'
+        ? 'Speichere zuerst deinen Tag – dann kann die KI das Briefing erstellen.'
+        : e.message;
+      setError(msg);
+    } finally { setBusy(false); }
+  };
+  return <Card className="briefing-card">
+    <div className="card-head"><h3>KI-Briefing</h3><Sparkles size={18}/></div>
+    {enabled === false
+      ? <><p className="muted">Optionales lokales Ollama ist deaktiviert. Aktiviere es in den Einstellungen, um ein Tagesbriefing zu erzeugen.</p>
+          <button type="button" className="secondary" onClick={() => { window.location.hash = '#settings'; }}>Ollama einrichten</button></>
+      : <>
+          <p className="muted">Lokale KI erzeugt ein Briefing aus deinen heutigen Daten – Muster statt Diagnosen.</p>
+          <button type="button" className="primary" onClick={run} disabled={busy || enabled === null}>
+            <Sparkles size={16}/>{busy ? 'Erzeugt …' : 'Briefing erzeugen'}
+          </button>
+          {error && <p className="warnline">{error}</p>}
+          {text && <pre className="ai-result">{text}</pre>}
+        </>}
+  </Card>;
+}
+
+function Today({entry, update, save, saving, saved, setPage, yesterdayEntry, checksYesterday, onToggleTop3, recent, loading, onOpenEditor}) {
   return <div className="content-grid">
     <div className="main-col">
       <DayStrip recent={recent} onPick={onOpenEditor}/>
       <TopPriorities yesterday={yesterdayEntry} onToggle={onToggleTop3} loading={loading}/>
-      <YesterdayRecap yesterday={yesterdayEntry} loading={loading}/>
+      <YesterdayRecap yesterday={yesterdayEntry} checksYesterday={checksYesterday} loading={loading}/>
 
       <Card className="hero">
         <div className="hero-top"><div><span className="muted">{formatDate(entry.day || today)}</span><h2>Wie geht es dir?</h2></div><div className="hero-emoji">{moods[(entry.mood || 4) - 1] || '🙂'}</div></div>
-        <div className="mood-row">{moods.map((m, i) => <button key={m} className={entry.mood === i + 1 ? 'mood selected' : 'mood'} onClick={() => update('mood', i + 1)}>{m}</button>)}</div>
+        <div className="mood-row" role="group" aria-label="Stimmung">{moods.map((m, i) => <button type="button" key={m} aria-label={'Stimmung ' + (i + 1)} aria-pressed={entry.mood === i + 1}
+          className={entry.mood === i + 1 ? 'mood selected' : 'mood'} onClick={() => update('mood', i + 1)}>{m}</button>)}</div>
         <div className="quick-stats">
-          <Field label="Tagesrating"><input type="number" min="1" max="10" value={entry.day_rating || ''} onChange={e => update('day_rating', num(e.target.value))}/></Field>
-          <Field label="Produktivität"><input type="number" min="1" max="10" value={entry.productivity || ''} onChange={e => update('productivity', num(e.target.value))}/></Field>
+          <Field label="Tagesrating"><input type="number" min="1" max="10" inputMode="numeric" value={entry.day_rating || ''} onChange={e => update('day_rating', num(e.target.value))}/></Field>
+          <Field label="Produktivität"><input type="number" min="1" max="10" inputMode="numeric" value={entry.productivity || ''} onChange={e => update('productivity', num(e.target.value))}/></Field>
+          <Field label="Energie"><input type="number" min="1" max="10" inputMode="numeric" value={entry.energy || ''} onChange={e => update('energy', num(e.target.value))}/></Field>
+          <Field label="Stress"><input type="number" min="1" max="10" inputMode="numeric" value={entry.stress || ''} onChange={e => update('stress', num(e.target.value))}/></Field>
           <Field label="Schlaf (h)"><input type="text" inputMode="decimal" placeholder="z.B. 7,5" value={showNum(entry.sleep_hours)} onChange={e => update('sleep_hours', e.target.value)}/></Field>
           <Field label="Wasser (L)"><input type="text" inputMode="decimal" placeholder="z.B. 1,5" value={showNum(entry.water_liters)} onChange={e => update('water_liters', e.target.value)}/></Field>
         </div>
       </Card>
 
-      <DailyCheckCard entry={entry} update={update}/>
+      <DailyCheckCard entry={entry} update={update} day={entry.day || today}/>
 
       <Card>
         <div className="card-head"><h3>Was ist heute passiert?</h3><span className="muted">kurz & ehrlich</span></div>
@@ -205,23 +338,19 @@ function Today({entry, update, save, setPage, saved, yesterdayEntry, onToggleTop
         <div className="eyebrow">LANGFRISTIGER FOKUS</div>
         <h3>Was möchtest du in 10 Jahren über dein Leben sagen?</h3>
         <p className="muted">Deine Vision soll dich heute erreichen – nicht erst irgendwann.</p>
-        <button className="primary ghost" onClick={() => setPage('vision')}>Vision ansehen <ChevronRight size={16}/></button>
+        <button type="button" className="primary ghost" onClick={() => setPage('vision')}>Vision ansehen <ChevronRight size={16}/></button>
       </Card>
       <Card>
         <div className="card-head"><h3>Heute für mich</h3><Sparkles size={18}/></div>
         <div className="mini-list">
-          <div><Moon/> Schlaf <b>{entry.sleep_hours || '–'} h</b></div>
-          <div><Droplets/> Wasser <b>{entry.water_liters || '–'} L</b></div>
+          <div><Moon/> Schlaf <b>{showNum(entry.sleep_hours) || '–'} h</b></div>
+          <div><Droplets/> Wasser <b>{showNum(entry.water_liters) || '–'} L</b></div>
           <div><Activity/> Energie <b>{entry.energy || '–'}/10</b></div>
           <div><Brain/> Stress <b>{entry.stress || '–'}/10</b></div>
         </div>
       </Card>
-      <Card>
-        <div className="card-head"><h3>KI Briefing</h3><Sparkles size={18}/></div>
-        <p className="muted">Optionales lokales Ollama – Muster statt Diagnosen.</p>
-        <button className="primary" onClick={() => setPage('settings')}>Ollama konfigurieren</button>
-      </Card>
-      <button className="save" onClick={save}><Save size={18}/>{saved ? 'Gespeichert' : 'Tag speichern'}</button>
+      <BriefingCard day={entry.day || today}/>
+      <button type="button" className="save" onClick={save} disabled={saving}><Save size={18}/>{saved ? 'Gespeichert ✓' : saving ? 'Speichert …' : 'Tag speichern'}</button>
     </aside>
   </div>;
 }
@@ -231,45 +360,57 @@ function CustomChecksBlock({day, allowDelete = false}) {
   const [custom, setCustom] = useState([]);
   const [done, setDone] = useState([]);
   const [name, setName] = useState('');
+  const [adding, setAdding] = useState(false);
   useEffect(() => {
     api('/checks').then(setCustom).catch(() => {});
     api('/checks/' + day).then(d => setDone(d.done)).catch(() => {});
   }, [day]);
-  const toggle = c => {
-    const nd = done.includes(c.id) ? done.filter(x => x !== c.id) : [...done, c.id];
+  const toggle = async c => {
+    const wasDone = done.includes(c.id);
+    const nd = wasDone ? done.filter(x => x !== c.id) : [...done, c.id];
     setDone(nd);
-    api('/checks/' + day, {method: 'PUT', body: JSON.stringify({check_id: c.id, done: nd.includes(c.id)})}).catch(() => {});
+    try {
+      await api('/checks/' + day, {method: 'PUT', body: JSON.stringify({check_id: c.id, done: !wasDone})});
+    } catch (e) {
+      setDone(wasDone ? [...nd, c.id] : nd.filter(x => x !== c.id));
+      toast('Check konnte nicht gespeichert werden: ' + e.message, 'err');
+    }
   };
   const add = async () => {
-    if (!name.trim()) return;
+    if (!name.trim() || adding) return;
+    setAdding(true);
     try {
-      const x = await api('/checks', {method: 'POST', body: JSON.stringify({name})});
+      const x = await api('/checks', {method: 'POST', body: JSON.stringify({name: name.trim()})});
       setCustom(cs => [...cs, x]);
       setName('');
-    } catch (e) {}
+    } catch (e) { toast('Anlegen fehlgeschlagen: ' + e.message, 'err'); }
+    finally { setAdding(false); }
   };
   const del = async c => {
+    if (!window.confirm('Check-Punkt „' + c.name + '“ entfernen?')) return;
+    const previous = custom;
     setCustom(cs => cs.filter(x => x.id !== c.id));
-    await api('/checks/' + c.id, {method: 'DELETE'}).catch(() => {});
+    try { await api('/checks/' + c.id, {method: 'DELETE'}); }
+    catch (e) { setCustom(previous); toast('Entfernen fehlgeschlagen: ' + e.message, 'err'); }
   };
   return <div className="customchecks">
     {custom.map(c => <div key={c.id} className={'toggle custom' + (done.includes(c.id) ? ' on' : '')}>
-      <button type="button" className="cbtn" onClick={() => toggle(c)}>
-        <span>{done.includes(c.id) ? '✓' : '○'}</span>{c.icon} {c.name}
+      <button type="button" className="cbtn" aria-pressed={done.includes(c.id)} onClick={() => toggle(c)}>
+        <span className="tick">{done.includes(c.id) ? '✓' : '○'}</span>{c.icon} {c.name}
       </button>
-      {allowDelete && <button type="button" className="cdel" title="Check-Punkt entfernen" onClick={() => del(c)}><X size={12}/></button>}
+      {allowDelete && <button type="button" className="cdel" title="Check-Punkt entfernen" aria-label={'Check-Punkt ' + c.name + ' entfernen'} onClick={() => del(c)}><X size={13}/></button>}
     </div>)}
     <div className="addcheck">
       <input placeholder="Eigener Punkt, z.B. 🧘 Meditiert" value={name}
         onChange={e => setName(e.target.value)}
-        onKeyDown={e => { if (e.key === 'Enter') add(); }}/>
-      <button className="secondary" onClick={add}><CirclePlus size={15}/> Hinzufügen</button>
+        onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}/>
+      <button type="button" className="secondary" onClick={add} disabled={adding}><CirclePlus size={15}/> Hinzufügen</button>
     </div>
   </div>;
 }
 
 // ---- Daily Check inkl. eigener Check-Punkte -----------------------------
-function DailyCheckCard({entry, update}) {
+function DailyCheckCard({entry, update, day}) {
   return <Card>
     <div className="card-head"><h3>Daily Check</h3><span className="muted">kleine Dinge, große Wirkung</span></div>
     <div className="checks">
@@ -280,7 +421,7 @@ function DailyCheckCard({entry, update}) {
       <Toggle label="👤 Neues kennengelernt" value={!!entry.new_person} onChange={v => update('new_person', v)}/>
       <Toggle label="💼 Neuer Kunde" value={!!entry.new_customer} onChange={v => update('new_customer', v)}/>
     </div>
-    <CustomChecksBlock day={today} allowDelete/>
+    <CustomChecksBlock day={day} allowDelete/>
   </Card>;
 }
 
@@ -288,6 +429,7 @@ function DailyCheckCard({entry, update}) {
 function DayProgressSection({day}) {
   const [rows, setRows] = useState(null);
   const [saved, setSaved] = useState('');
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
     setRows(null); setSaved('');
     Promise.all([api('/goals'), api('/projects'), api('/progress/' + day)])
@@ -304,39 +446,43 @@ function DayProgressSection({day}) {
       })
       .catch(() => setRows([]));
   }, [day]);
-  if (rows === null) return <div className="empty-inline">Lädt …</div>;
+  if (rows === null) return <Empty>Lädt …</Empty>;
   if (rows.length === 0) return <p className="muted small">Keine aktiven Ziele oder Projekte – lege welche an und bewege sie hier täglich in Prozent.</p>;
-  const setP = (i, v) => setRows(rs => rs.map((r, j) => j === i ? {...r, percent: Math.max(0, Math.min(100, num(v) || 0))} : r));
+  const setP = (i, v) => setRows(rs => rs.map((r, j) => j === i ? {...r, percent: clampPct(v)} : r));
   const save = async () => {
+    setBusy(true);
     try {
       await api('/progress/' + day, {method: 'PUT', body: JSON.stringify(rows.map(({kind, ref_id, percent}) => ({kind, ref_id, percent})))});
       setSaved('Übernommen ✓');
       setRows(rs => rs.map(r => ({...r, initial: r.percent})));
       setTimeout(() => setSaved(''), 2000);
-    } catch (e) { setSaved('Fehler beim Speichern'); }
+    } catch (e) { setSaved('Fehler beim Speichern'); toast('Fortschritt nicht gespeichert: ' + e.message, 'err'); }
+    finally { setBusy(false); }
   };
   return <div className="dayprogress">
     {rows.map((r, i) => <div key={r.kind + ':' + r.ref_id} className="prow">
       <span className="ptitle">{r.title}</span>
       <div className="track"><div className="fill" style={{width: r.percent + '%'}}/></div>
-      <input type="number" min="0" max="100" value={r.percent} onChange={e => setP(i, e.target.value)}/>
+      <input type="number" min="0" max="100" inputMode="numeric" aria-label={'Fortschritt ' + r.title} value={r.percent} onChange={e => setP(i, e.target.value)} onFocus={e => e.target.select()}/>
       <span className="pdelta" style={{color: r.percent > r.initial ? '#10b981' : r.percent < r.initial ? '#ef4444' : '#94a3b8'}}>
         {r.percent > r.initial ? '+' + (r.percent - r.initial) : r.percent < r.initial ? '−' + (r.initial - r.percent) : '±0'}
       </span>
     </div>)}
-    <div className="button-row"><button className="primary" onClick={save}>{saved || 'Fortschritt übernehmen'}</button></div>
+    <div className="button-row"><button type="button" className="primary" onClick={save} disabled={busy}>{saved || 'Fortschritt übernehmen'}</button></div>
     <p className="muted small">Der Prozentwert ist der aktuelle Gesamtstand – er wird direkt auf das Ziel/Projekt übernommen und für diesen Tag protokolliert.</p>
   </div>;
 }
 
 // ---- Uebersicht: alles fuer den Tag auf einer Seite ---------------------
 function Overview() {
+  const [day, setDay] = useState(today);
   const [draft, setDraft] = useState(null);
   const [flash, setFlash] = useState('');
   const [saving, setSaving] = useState(false);
   useEffect(() => {
-    api('/daily/' + today).then(d => setDraft({...d, day: today})).catch(() => setDraft({day: today}));
-  }, []);
+    setDraft(null); setFlash('');
+    api('/daily/' + day).then(d => setDraft({...d, day})).catch(() => setDraft({day}));
+  }, [day]);
   const upd = (k, v) => setDraft(d => ({...d, [k]: v}));
   const save = async () => {
     setSaving(true);
@@ -344,31 +490,44 @@ function Overview() {
       const x = await api('/daily', {method: 'PUT', body: JSON.stringify(draft)});
       setDraft({...x});
       setFlash('Gespeichert ✓');
+      toast('Tag gespeichert');
       setTimeout(() => setFlash(''), 2000);
-    } catch (e) { setFlash('Fehler beim Speichern'); }
+    } catch (e) {
+      setFlash('Fehler beim Speichern');
+      toast('Speichern fehlgeschlagen: ' + e.message, 'err');
+    }
     setSaving(false);
   };
-  if (!draft) return <div className="single"><Card><div className="empty-inline">Lädt …</div></Card></div>;
   return <div className="single">
     <Card>
-      <div className="card-head"><h3>Alles für {formatDate(today)}</h3><Calendar/></div>
-      <DayFormBody draft={draft} upd={upd}/>
-      <div className="button-row overview-save">
-        <button className="primary" onClick={save} disabled={saving}><Save size={16}/>{flash || (saving ? 'Speichert …' : 'Alles speichern')}</button>
+      <div className="card-head overview-head">
+        <div><span className="muted">{formatDate(day)}</span><h3>Alles für diesen Tag</h3></div>
+        <div className="day-nav">
+          <button type="button" className="iconbtn" aria-label="Vorheriger Tag" onClick={() => setDay(d => addDays(d, -1))}><ChevronLeft size={17}/></button>
+          <input type="date" value={day} max={today} onChange={e => e.target.value && setDay(e.target.value)} aria-label="Tag auswählen"/>
+          <button type="button" className="iconbtn" aria-label="Nächster Tag" disabled={day >= today} onClick={() => setDay(d => addDays(d, 1))}><ChevronRight size={17}/></button>
+        </div>
       </div>
+      {!draft ? <Empty>Lädt …</Empty> : <>
+        <DayFormBody draft={draft} upd={upd}/>
+        <div className="button-row overview-save">
+          <button type="button" className="primary" onClick={save} disabled={saving}><Save size={16}/>{flash || (saving ? 'Speichert …' : 'Alles speichern')}</button>
+        </div>
+      </>}
     </Card>
   </div>;
 }
 
 // ---- Day strip: quick picker for the last 7 days -----------------------
-function DayStrip({recent, onPick}) {  const byDay = Object.fromEntries((recent || []).map(e => [e.day, e]));
+function DayStrip({recent, onPick}) {
+  const byDay = Object.fromEntries((recent || []).map(e => [e.day, e]));
   const days = [...Array(7)].map((_, i) => addDays(today, -6 + i));
   return <Card className="day-strip-card">
     <div className="card-head"><h3>Letzte 7 Tage</h3><span className="muted">antippen zum Bearbeiten</span></div>
     <div className="day-strip">
       {days.map(d => {
         const e = byDay[d];
-        return <button key={d} className={'day-chip' + (d === today ? ' is-today' : '') + (e ? ' has-data' : '')} onClick={() => onPick(d)}>
+        return <button type="button" key={d} className={'day-chip' + (d === today ? ' is-today' : '') + (e ? ' has-data' : '')} onClick={() => onPick(d)}>
           <small>{new Date(d + 'T12:00:00').toLocaleDateString('de-DE', {weekday: 'short'})}</small>
           <span className="chip-num">{formatShort(d)}</span>
           <span className="chip-mood">{e && e.mood ? moods[e.mood - 1] : '·'}</span>
@@ -387,11 +546,11 @@ function TopPriorities({yesterday: y, onToggle, loading}) {
       <h3>🎯 Deine Top 3 heute</h3>
       {items.length > 0 && <span className="muted">{doneCount}/{items.length} erledigt</span>}
     </div>
-    {loading ? <div className="empty-inline">Lädt …</div>
+    {loading ? <Empty>Lädt …</Empty>
       : items.length === 0
-        ? <div className="empty-inline">Für heute wurden noch keine Top 3 geplant. Trage sie am Abend zuvor unter „Morgen · Top 3" ein.</div>
+        ? <Empty>Für heute wurden noch keine Top 3 geplant. Trage sie am Abend zuvor unter „Morgen · Top 3" ein.</Empty>
         : <div className="priority-list">
-          {items.map(it => <button key={it.n} type="button" className={'priority-item' + (it.done ? ' done' : '')} onClick={() => onToggle(it.n)}>
+          {items.map(it => <button type="button" key={it.n} className={'priority-item' + (it.done ? ' done' : '')} aria-pressed={it.done} onClick={() => onToggle(it.n)}>
             <span className="priority-check">{it.done ? <Check size={14}/> : null}</span>
             <span className="priority-text">{it.text}</span>
           </button>)}
@@ -400,9 +559,10 @@ function TopPriorities({yesterday: y, onToggle, loading}) {
 }
 
 // ---- Yesterday recap: how the previous day went overall ------------------
-function YesterdayRecap({yesterday: y, loading}) {
-  if (loading) return <Card className="recap-card"><div className="card-head"><h3>📊 Gestern im Rückblick</h3></div><div className="empty-inline">Lädt …</div></Card>;
-  if (!y) return <Card className="recap-card"><div className="card-head"><h3>📊 Gestern im Rückblick</h3></div><div className="empty-inline">Für gestern liegen noch keine Daten vor.</div></Card>;
+function YesterdayRecap({yesterday: y, checksYesterday, loading}) {
+  const title = <div className="card-head"><h3>📊 Gestern im Rückblick</h3>{y && <span className="muted">{formatDate(y.day)}</span>}</div>;
+  if (loading) return <Card className="recap-card">{title}<Empty>Lädt …</Empty></Card>;
+  if (!y) return <Card className="recap-card">{title}<Empty>Für gestern liegen noch keine Daten vor.</Empty></Card>;
 
   const metrics = [
     {l: 'Stimmung', v: y.mood, max: 6, c: '#f59e0b'},
@@ -416,26 +576,28 @@ function YesterdayRecap({yesterday: y, loading}) {
   const scored = present.map(m => m.invert ? (1 - m.v / m.max) : (m.v / m.max));
   const score = scored.length ? Math.round(scored.reduce((a, b) => a + b, 0) / scored.length * 100) : null;
   const scoreColor = score == null ? '#94a3b8' : score >= 70 ? '#10b981' : score >= 45 ? '#f59e0b' : '#ef4444';
-  const checksDone = [y.running, y.strength_training, y.reading_30min, y.self_cooked, y.new_person, y.new_customer].filter(Boolean).length;
+  const checksDone = checksYesterday ? checksYesterday.done
+    : [y.running, y.strength_training, y.reading_30min, y.self_cooked, y.new_person, y.new_customer].filter(Boolean).length;
+  const checksTotal = checksYesterday ? checksYesterday.total : 6;
   const moodEmoji = y.mood ? moods[y.mood - 1] : '·';
 
   return <Card className="recap-card">
-    <div className="card-head"><h3>📊 Gestern im Rückblick</h3><span className="muted">{formatDate(y.day)}</span></div>
+    {title}
     {present.length === 0
-      ? <div className="empty-inline">Für gestern wurden keine Kennzahlen erfasst.</div>
+      ? <Empty>Für gestern wurden keine Kennzahlen erfasst.</Empty>
       : <div className="recap-body v2">
         <div className="recap-left">
           <div className="score-ring" style={{background: `conic-gradient(${scoreColor} ${score}%, #eef0f3 0)`}}>
             <div className="score-inner"><span className="recap-emoji">{moodEmoji}</span><b>{score}<small>%</small></b></div>
           </div>
           <span className="score-label">Gesamtbilanz</span>
-          <span className="chip-checks"><Check size={13}/> {checksDone}/6 Checks</span>
+          <span className="chip-checks"><Check size={13}/> {checksDone}/{checksTotal} Checks</span>
         </div>
         <div className="recap-bars">
           {present.map(m => <div className="recap-row" key={m.l}>
             <span className="row-lbl">{m.l}</span>
             <div className="track"><div className="fill" style={{width: Math.min(100, m.v / m.max * 100) + '%', background: `linear-gradient(90deg, ${m.c}88, ${m.c})`}}/></div>
-            <span className="val">{m.v}{m.suffix || ''}</span>
+            <span className="val">{showNum(m.v)}{m.suffix || ''}</span>
           </div>)}
         </div>
       </div>}
@@ -449,12 +611,13 @@ function DayFormBody({draft, upd}) {
   return <>
     <section className="modal-section">
       <h4>Stimmung &amp; Werte</h4>
-      <div className="mood-row">{moods.map((m, i) => <button key={m} type="button" className={draft.mood === i + 1 ? 'mood selected' : 'mood'} onClick={() => upd('mood', i + 1)}>{m}</button>)}</div>
+      <div className="mood-row" role="group" aria-label="Stimmung">{moods.map((m, i) => <button key={m} type="button" aria-label={'Stimmung ' + (i + 1)} aria-pressed={draft.mood === i + 1}
+        className={draft.mood === i + 1 ? 'mood selected' : 'mood'} onClick={() => upd('mood', i + 1)}>{m}</button>)}</div>
       <div className="quick-stats modal-grid">
-        <Field label="Tagesrating (1-10)"><input type="number" min="1" max="10" value={draft.day_rating || ''} onChange={e => upd('day_rating', num(e.target.value))}/></Field>
-        <Field label="Produktivität (1-10)"><input type="number" min="1" max="10" value={draft.productivity || ''} onChange={e => upd('productivity', num(e.target.value))}/></Field>
-        <Field label="Energie (1-10)"><input type="number" min="1" max="10" value={draft.energy || ''} onChange={e => upd('energy', num(e.target.value))}/></Field>
-        <Field label="Stress (1-10)"><input type="number" min="1" max="10" value={draft.stress || ''} onChange={e => upd('stress', num(e.target.value))}/></Field>
+        <Field label="Tagesrating (1-10)"><input type="number" min="1" max="10" inputMode="numeric" value={draft.day_rating || ''} onChange={e => upd('day_rating', num(e.target.value))}/></Field>
+        <Field label="Produktivität (1-10)"><input type="number" min="1" max="10" inputMode="numeric" value={draft.productivity || ''} onChange={e => upd('productivity', num(e.target.value))}/></Field>
+        <Field label="Energie (1-10)"><input type="number" min="1" max="10" inputMode="numeric" value={draft.energy || ''} onChange={e => upd('energy', num(e.target.value))}/></Field>
+        <Field label="Stress (1-10)"><input type="number" min="1" max="10" inputMode="numeric" value={draft.stress || ''} onChange={e => upd('stress', num(e.target.value))}/></Field>
         <Field label="Schlaf (h)"><input type="text" inputMode="decimal" placeholder="7,5" value={showNum(draft.sleep_hours)} onChange={e => upd('sleep_hours', e.target.value)}/></Field>
         <Field label="Wasser (L)"><input type="text" inputMode="decimal" placeholder="1,5" value={showNum(draft.water_liters)} onChange={e => upd('water_liters', e.target.value)}/></Field>
       </div>
@@ -497,7 +660,7 @@ function DayFormBody({draft, upd}) {
       <DayProgressSection day={draft.day || today}/>
     </section>
 
-    <button type="button" className="advanced-toggle" onClick={() => setAdvanced(a => !a)}>
+    <button type="button" className="advanced-toggle" aria-expanded={advanced} onClick={() => setAdvanced(a => !a)}>
       <ChevronDown size={16} className={advanced ? 'rot' : ''}/> Weitere Felder (Ernährung, Finanzen, Notizen)
     </button>
     {advanced && <section className="modal-section">
@@ -528,6 +691,14 @@ function DayEditorModal({initialDay, onClose, onSaved}) {
   const [error, setError] = useState('');
 
   useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = e => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => { document.body.style.overflow = previousOverflow; window.removeEventListener('keydown', onKey); };
+  }, [onClose]);
+
+  useEffect(() => {
     setDraft(null);
     setError('');
     api('/daily/' + day).then(d => setDraft({...d, day})).catch(() => setDraft({day}));
@@ -542,7 +713,7 @@ function DayEditorModal({initialDay, onClose, onSaved}) {
       const savedEntry = await api('/daily', {method: 'PUT', body: JSON.stringify(draft)});
       onSaved(savedEntry);
     } catch (e) {
-      setError('Speichern fehlgeschlagen. Bitte Eingaben prüfen.');
+      setError('Speichern fehlgeschlagen: ' + e.message);
     } finally {
       setSaving(false);
     }
@@ -551,23 +722,23 @@ function DayEditorModal({initialDay, onClose, onSaved}) {
   const isExisting = draft && draft.id;
 
   return <div className="modal-overlay" onClick={onClose}>
-    <div className="modal" onClick={e => e.stopPropagation()}>
+    <div className="modal" role="dialog" aria-modal="true" aria-label="Tag bearbeiten" onClick={e => e.stopPropagation()}>
       <div className="modal-header">
         <div>
           <div className="eyebrow">{isExisting ? 'Tag bearbeiten' : 'Neuer Tag'}</div>
-          <div className="modal-date"><Calendar size={16}/><input type="date" value={day} max={today} onChange={e => setDay(e.target.value)}/></div>
+          <div className="modal-date"><Calendar size={16}/><input type="date" value={day} max={today} aria-label="Tag auswählen" onChange={e => e.target.value && setDay(e.target.value)}/></div>
         </div>
-        <button className="iconbtn" onClick={onClose}><X size={18}/></button>
+        <button type="button" className="iconbtn" title="Schließen" aria-label="Schließen" onClick={onClose}><X size={18}/></button>
       </div>
 
-      {!draft ? <div className="modal-body"><div className="empty-inline">Lädt …</div></div> : <>
+      {!draft ? <div className="modal-body"><Empty>Lädt …</Empty></div> : <>
         <div className="modal-body">
           <DayFormBody draft={draft} upd={upd}/>
         </div>
         <div className="modal-footer">
           {error && <span className="modal-error">{error}</span>}
-          <button className="secondary" onClick={onClose}>Abbrechen</button>
-          <button className="primary" onClick={submit} disabled={saving}><Save size={16}/>{saving ? 'Speichert …' : 'Tag speichern'}</button>
+          <button type="button" className="secondary" onClick={onClose}>Abbrechen</button>
+          <button type="button" className="primary" onClick={submit} disabled={saving}><Save size={16}/>{saving ? 'Speichert …' : 'Tag speichern'}</button>
         </div>
       </>}
     </div>
@@ -576,98 +747,181 @@ function DayEditorModal({initialDay, onClose, onSaved}) {
 
 // ---- Eigene Daily-Check-Punkte verwalten (Einstellungen) ----------------
 function CheckManager() {
-  const [items, setItems] = useState([]);
+  const [items, setItems] = useState(null);
   const [name, setName] = useState('');
-  const load = () => { api('/checks').then(setItems).catch(() => {}); };
+  const [adding, setAdding] = useState(false);
+  const load = () => { api('/checks').then(setItems).catch(() => setItems([])); };
   useEffect(() => { load(); }, []);
   const add = async () => {
-    if (!name.trim()) return;
+    if (!name.trim() || adding) return;
+    setAdding(true);
     try {
-      const x = await api('/checks', {method: 'POST', body: JSON.stringify({name})});
-      setItems(xs => [...xs, x]);
+      const x = await api('/checks', {method: 'POST', body: JSON.stringify({name: name.trim()})});
+      setItems(xs => [...(xs || []), x]);
       setName('');
-    } catch (e) {}
+    } catch (e) { toast('Anlegen fehlgeschlagen: ' + e.message, 'err'); }
+    finally { setAdding(false); }
   };
   const del = async c => {
-    setItems(xs => xs.filter(x => x.id !== c.id));
-    await api('/checks/' + c.id, {method: 'DELETE'}).catch(() => {});
+    const previous = items;
+    setItems(xs => (xs || []).filter(x => x.id !== c.id));
+    try { await api('/checks/' + c.id, {method: 'DELETE'}); }
+    catch (e) { setItems(previous); toast('Entfernen fehlgeschlagen: ' + e.message, 'err'); }
   };
-  return <Card>
-    <div className="card-head"><h3>Eigene Daily-Check-Punkte</h3><Check/></div>
+  return <div>
     <p className="muted">Deine eigenen Gewohnheiten für den täglichen Daily Check – zusätzlich zu den sechs festen Punkten.</p>
     <div className="chklist">
-      {items.map(c => <div key={c.id} className="chkrow"><span>{c.icon} {c.name}</span><button title="Entfernen" onClick={() => del(c)}><X size={13}/></button></div>)}
-      {items.length === 0 && <p className="muted small">Noch keine eigenen Punkte angelegt.</p>}
+      {(items || []).map(c => <div key={c.id} className="chkrow"><span>{c.icon} {c.name}</span>
+        <button type="button" title="Entfernen" aria-label={'Check-Punkt ' + c.name + ' entfernen'} onClick={() => del(c)}><X size={14}/></button></div>)}
+      {items === null && <p className="muted small">Lädt …</p>}
+      {items !== null && items.length === 0 && <p className="muted small">Noch keine eigenen Punkte angelegt.</p>}
     </div>
     <div className="addcheck">
       <input placeholder="Neuer Punkt, z.B. 🧘 Meditiert" value={name}
         onChange={e => setName(e.target.value)}
-        onKeyDown={e => { if (e.key === 'Enter') add(); }}/>
-      <button className="secondary" onClick={add}><CirclePlus size={15}/> Hinzufügen</button>
+        onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}/>
+      <button type="button" className="secondary" onClick={add} disabled={adding}><CirclePlus size={15}/> Hinzufügen</button>
     </div>
-  </Card>;
+  </div>;
 }
 
 // =========================================================================
 // Other pages (Journal, Goals, Projects, Vision, Analytics, Insights, Settings)
 // =========================================================================
 function Journal() {
-  const [items, setItems] = useState([]);
+  const [items, setItems] = useState(null);
   const [content, setContent] = useState('');
-  useEffect(() => { api('/journal').then(setItems); }, []);
+  const [category, setCategory] = useState('note');
+  const [day, setDay] = useState(today);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { api('/journal?limit=200').then(setItems).catch(() => setItems([])); }, []);
   const add = async () => {
-    if (!content.trim()) return;
-    const x = await api('/journal', {method: 'POST', body: JSON.stringify({day: today, category: 'note', content})});
-    setItems([x, ...items]);
-    setContent('');
+    if (!content.trim() || saving) return;
+    setSaving(true);
+    try {
+      const x = await api('/journal', {method: 'POST', body: JSON.stringify({day, category, content: content.trim()})});
+      setItems(xs => [x, ...(xs || [])]);
+      setContent('');
+      toast('Eintrag gespeichert');
+    } catch (e) { toast('Speichern fehlgeschlagen: ' + e.message, 'err'); }
+    finally { setSaving(false); }
+  };
+  const del = async item => {
+    if (!window.confirm('Eintrag löschen?')) return;
+    const previous = items;
+    setItems(xs => (xs || []).filter(x => x.id !== item.id));
+    try { await api('/journal/' + item.id, {method: 'DELETE'}); toast('Eintrag gelöscht'); }
+    catch (e) { setItems(previous); toast('Löschen fehlgeschlagen: ' + e.message, 'err'); }
   };
   return <div className="single">
-    <Card><div className="card-head"><h3>Schneller Eintrag</h3><CirclePlus/></div><textarea className="bigtext" value={content} onChange={e => setContent(e.target.value)} placeholder="Gedanke, Idee, Beobachtung …"/><button className="primary" onClick={add}>Eintrag speichern</button></Card>
-    {items.map(x => <Card key={x.id}><div className="muted">{formatDate(x.day)} · {x.category}</div><p>{x.content}</p></Card>)}
+    <Card>
+      <div className="card-head"><h3>Schneller Eintrag</h3><CirclePlus/></div>
+      <div className="journal-meta">
+        <Field label="Tag"><input type="date" value={day} max={today} onChange={e => e.target.value && setDay(e.target.value)}/></Field>
+        <Field label="Kategorie">
+          <select value={category} onChange={e => setCategory(e.target.value)}>
+            {Object.entries(CATEGORY_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </Field>
+      </div>
+      <textarea className="bigtext" value={content} onChange={e => setContent(e.target.value)} placeholder="Gedanke, Idee, Beobachtung …"/>
+      <button type="button" className="primary" onClick={add} disabled={saving || !content.trim()}>{saving ? 'Speichert …' : 'Eintrag speichern'}</button>
+    </Card>
+    {items === null && <Card><Empty>Lädt …</Empty></Card>}
+    {items !== null && items.length === 0 && <Card><Empty>Noch keine Journal-Einträge. Der erste Gedanke zählt.</Empty></Card>}
+    {(items || []).map(x => <Card key={x.id} className="journal-card">
+      <div className="journal-head">
+        <div className="muted">{formatDate(x.day)} · <span className="pill">{CATEGORY_LABELS[x.category] || x.category}</span></div>
+        <button type="button" className="iconbtn subtle" title="Eintrag löschen" aria-label="Eintrag löschen" onClick={() => del(x)}><Trash2 size={15}/></button>
+      </div>
+      <p className="journal-text">{x.content}</p>
+    </Card>)}
   </div>;
 }
 
+function areaName(areas, id) { const a = areas.find(x => x.id === id); return a ? a.name : id; }
+
 function Goals() {
-  const [items, setItems] = useState([]);
+  const [items, setItems] = useState(null);
+  const [areas, setAreas] = useState([]);
   const [form, setForm] = useState({title: '', horizon: '1y', area: 'meaning', progress: 0});
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { api('/goals').then(setItems); }, []);
+  const [adding, setAdding] = useState(false);
+  const [showDone, setShowDone] = useState(false);
+  const load = () => { api('/goals').then(setItems).catch(() => setItems([])); };
+  useEffect(() => { load(); api('/meta').then(m => setAreas(m.areas || [])).catch(() => {}); }, []);
   const add = async () => {
-    if (!form.title.trim()) return;
-    const x = await api('/goals', {method: 'POST', body: JSON.stringify({...form, year: form.horizon === '1y' ? new Date().getFullYear() : null})});
-    setItems([x, ...items]);
-    setForm({...form, title: ''});
+    if (!form.title.trim() || adding) return;
+    setAdding(true);
+    try {
+      const x = await api('/goals', {method: 'POST', body: JSON.stringify({...form, title: form.title.trim(), progress: clampPct(form.progress), year: form.horizon === '1y' ? new Date().getFullYear() : null})});
+      setItems(xs => [x, ...(xs || [])]);
+      setForm({...form, title: ''});
+      toast('Ziel angelegt');
+    } catch (e) { toast('Anlegen fehlgeschlagen: ' + e.message, 'err'); }
+    finally { setAdding(false); }
   };
   const patch = async (g, pu) => {
-    setItems(xs => xs.map(x => x.id === g.id ? {...x, ...pu} : x));
+    setItems(xs => (xs || []).map(x => x.id === g.id ? {...x, ...pu} : x));
     try { await api('/goals/' + g.id, {method: 'PUT', body: JSON.stringify(pu)}); }
-    catch (e) { api('/goals').then(setItems); }
+    catch (e) { load(); toast('Speichern fehlgeschlagen: ' + e.message, 'err'); }
+  };
+  const del = async g => {
+    if (!window.confirm('Ziel „' + g.title + '“ endgültig löschen?')) return;
+    const previous = items;
+    setItems(xs => (xs || []).filter(x => x.id !== g.id));
+    try { await api('/goals/' + g.id, {method: 'DELETE'}); toast('Ziel gelöscht'); }
+    catch (e) { setItems(previous); toast('Löschen fehlgeschlagen: ' + e.message, 'err'); }
   };
   const step = (g, d) => patch(g, {progress: Math.max(0, Math.min(100, (g.progress || 0) + d))});
-  const aktive = items.filter(g => g.active !== false && (g.progress || 0) < 100);
-  const fertig = items.filter(g => g.active === false || (g.progress || 0) >= 100);
+  const all = items || [];
+  const aktive = all.filter(g => g.active !== false && (g.progress || 0) < 100);
+  const fertig = all.filter(g => g.active === false || (g.progress || 0) >= 100);
   return <div className="content-grid">
     <div className="main-col">
       <Card><div className="card-head"><h3>Neues Ziel</h3><Target/></div>
-        <div className="form-row">
-          <input placeholder="Ziel" value={form.title} onChange={e => setForm({...form, title: e.target.value})}/>
-          <select value={form.horizon} onChange={e => setForm({...form, horizon: e.target.value})}><option value="1y">1 Jahr</option><option value="5y">5 Jahre</option><option value="10y">10 Jahre</option></select>
-          <button className="primary" onClick={add}>Hinzufügen</button>
+        <div className="form-row goal-form">
+          <input placeholder="Ziel, z.B. 10 kg abnehmen" value={form.title} onChange={e => setForm({...form, title: e.target.value})}
+            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}/>
+          <select value={form.horizon} aria-label="Horizont" onChange={e => setForm({...form, horizon: e.target.value})}>
+            {Object.entries(HORIZON_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+          <select value={form.area} aria-label="Lebensbereich" onChange={e => setForm({...form, area: e.target.value})}>
+            {areas.length === 0 && <option value={form.area}>{form.area}</option>}
+            {areas.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+          <button type="button" className="primary" onClick={add} disabled={adding || !form.title.trim()}>{adding ? '…' : 'Hinzufügen'}</button>
         </div>
       </Card>
-      {aktive.map(g => <Card key={g.id} className={busy ? '' : ''}><div className="item-title"><div><b>{g.title}</b><span className="pill">{g.horizon}</span></div><span>{g.progress || 0}%</span></div>
+      {items === null && <Card><Empty>Lädt …</Empty></Card>}
+      {items !== null && aktive.length === 0 && <Card><Empty>Noch keine aktiven Ziele. Formuliere ein Ziel mit Horizont und Lebensbereich.</Empty></Card>}
+      {aktive.map(g => <Card key={g.id}>
+        <div className="item-title"><div><b>{g.title}</b><span className="pill">{HORIZON_LABELS[g.horizon] || g.horizon}</span></div><span className="pct">{g.progress || 0}%</span></div>
         <div className="progress"><i style={{width: (g.progress || 0) + '%'}}/></div>
         <div className="goalctl">
-          <button onClick={() => step(g, -10)} disabled={busy}>−10</button>
-          <button onClick={() => step(g, -1)} disabled={busy}>−1</button>
-          <input type="number" min="0" max="100" value={g.progress || 0} onChange={e => patch(g, {progress: Math.max(0, Math.min(100, num(e.target.value) || 0))})}/>
-          <button onClick={() => step(g, +1)} disabled={busy}>+1</button>
-          <button onClick={() => step(g, +10)} disabled={busy}>+10</button>
-          <button className="donebtn" onClick={() => patch(g, {active: false, progress: 100})}>✓ Abschließen</button>
+          <button type="button" onClick={() => step(g, -10)}>−10</button>
+          <button type="button" onClick={() => step(g, -1)}>−1</button>
+          <input type="number" min="0" max="100" inputMode="numeric" aria-label="Fortschritt" value={g.progress || 0}
+            onFocus={e => e.target.select()} onChange={e => patch(g, {progress: clampPct(e.target.value)})}/>
+          <button type="button" onClick={() => step(g, +1)}>+1</button>
+          <button type="button" onClick={() => step(g, +10)}>+10</button>
+          <button type="button" className="donebtn" onClick={() => patch(g, {active: false, progress: 100})}>✓ Abschließen</button>
+          <button type="button" className="dangerbtn" title="Ziel löschen" aria-label="Ziel löschen" onClick={() => del(g)}><Trash2 size={14}/></button>
         </div>
-        <p className="muted">{g.area}</p></Card>)}
-      {fertig.length > 0 && <Card><div className="card-head"><h3>Abgeschlossene Ziele</h3><Check/></div>
-        {fertig.map(g => <div className="goal-item done-item" key={g.id}><div className="gi-head"><b>{g.title}</b><button className="mini" onClick={() => patch(g, {active: true, progress: g.progress >= 100 ? 90 : g.progress})}>Wieder öffnen</button></div><p className="muted">{g.progress || 100}% · {g.horizon}</p></div>)}
+        <p className="muted">{areaName(areas, g.area)}{g.year ? ' · ' + g.year : ''}</p>
+      </Card>)}
+      {fertig.length > 0 && <Card>
+        <button type="button" className="card-toggle" aria-expanded={showDone} onClick={() => setShowDone(v => !v)}>
+          <span className="card-head" style={{margin: 0}}><h3>Abgeschlossene Ziele ({fertig.length})</h3><ChevronDown size={17} className={showDone ? 'rot' : ''}/></span>
+        </button>
+        {showDone && fertig.map(g => <div className="goal-item done-item" key={g.id}>
+          <div className="gi-head"><b>{g.title}</b>
+            <span className="gi-actions">
+              <button type="button" className="mini" onClick={() => patch(g, {active: true, progress: (g.progress || 0) >= 100 ? 90 : g.progress})}>Wieder öffnen</button>
+              <button type="button" className="mini danger" title="Ziel löschen" aria-label="Ziel löschen" onClick={() => del(g)}><Trash2 size={12}/></button>
+            </span>
+          </div>
+          <p className="muted">{g.progress || 100}% · {HORIZON_LABELS[g.horizon] || g.horizon}</p>
+        </div>)}
       </Card>}
     </div>
     <aside className="side-col"><Card><h3>Die Verbindung</h3><p>Vision → Jahresziel → Projekt → nächste Aktion → heute.</p><p className="muted">Ein Ziel ist erst hilfreich, wenn daraus ein nächster konkreter Schritt entsteht.</p></Card></aside>
@@ -675,45 +929,108 @@ function Goals() {
 }
 
 function Projects() {
-  const [items, setItems] = useState([]);
-  const [title, setTitle] = useState('');
-  const [next, setNext] = useState('');
-  useEffect(() => { api('/projects').then(setItems); }, []);
+  const [items, setItems] = useState(null);
+  const [areas, setAreas] = useState([]);
+  const [form, setForm] = useState({title: '', next_action: ''});
+  const [adding, setAdding] = useState(false);
+  const [showDone, setShowDone] = useState(false);
+  const load = () => { api('/projects').then(setItems).catch(() => setItems([])); };
+  useEffect(() => { load(); api('/meta').then(m => setAreas(m.areas || [])).catch(() => {}); }, []);
   const add = async () => {
-    if (!title.trim()) return;
-    const x = await api('/projects', {method: 'POST', body: JSON.stringify({title, next_action: next, area: 'work', progress: 0, status: 'active'})});
-    setItems([x, ...items]);
-    setTitle(''); setNext('');
+    if (!form.title.trim() || adding) return;
+    setAdding(true);
+    try {
+      const x = await api('/projects', {method: 'POST', body: JSON.stringify({title: form.title.trim(), next_action: form.next_action.trim(), area: 'work', progress: 0, status: 'active'})});
+      setItems(xs => [x, ...(xs || [])]);
+      setForm({title: '', next_action: ''});
+      toast('Projekt angelegt');
+    } catch (e) { toast('Anlegen fehlgeschlagen: ' + e.message, 'err'); }
+    finally { setAdding(false); }
   };
   const patch = async (p, pu) => {
-    setItems(xs => xs.map(x => x.id === p.id ? {...x, ...pu} : x));
+    setItems(xs => (xs || []).map(x => x.id === p.id ? {...x, ...pu} : x));
     try { await api('/projects/' + p.id, {method: 'PUT', body: JSON.stringify(pu)}); }
-    catch (e) { api('/projects').then(setItems); }
+    catch (e) { load(); toast('Speichern fehlgeschlagen: ' + e.message, 'err'); }
+  };
+  const del = async p => {
+    if (!window.confirm('Projekt „' + p.title + '“ endgültig löschen?')) return;
+    const previous = items;
+    setItems(xs => (xs || []).filter(x => x.id !== p.id));
+    try { await api('/projects/' + p.id, {method: 'DELETE'}); toast('Projekt gelöscht'); }
+    catch (e) { setItems(previous); toast('Löschen fehlgeschlagen: ' + e.message, 'err'); }
   };
   const step = (p, d) => patch(p, {progress: Math.max(0, Math.min(100, (p.progress || 0) + d))});
-  const aktive = items.filter(p => (p.status || 'active') !== 'done');
-  const fertig = items.filter(p => p.status === 'done');
+  const pushTop3 = async p => {
+    const text = (p.next_action || '').trim();
+    if (!text) { toast('Dieses Projekt hat keine nächste Aktion – trage zuerst eine ein.', 'err'); return; }
+    try {
+      const cur = await api('/daily/' + today);
+      const slot = [1, 2, 3].find(n => !(cur['tomorrow_' + n] || '').trim());
+      if (!slot) { toast('Top 3 für morgen sind bereits gefüllt.', 'err'); return; }
+      await api('/daily', {method: 'PUT', body: JSON.stringify({...cur, day: today, ['tomorrow_' + slot]: text})});
+      toast('Als Top ' + slot + ' für morgen übernommen ✓');
+    } catch (e) { toast('Übernehmen fehlgeschlagen: ' + e.message, 'err'); }
+  };
+  const all = items || [];
+  const aktive = all.filter(p => (p.status || 'active') !== 'done');
+  const fertig = all.filter(p => p.status === 'done');
   return <div className="content-grid">
     <div className="main-col">
-      <Card><div className="form-row">
-        <input placeholder="Neues Projekt" value={title} onChange={e => setTitle(e.target.value)}/>
-        <input placeholder="Nächste Aktion" value={next} onChange={e => setNext(e.target.value)}/>
-        <button className="primary" onClick={add}>Projekt</button>
-      </div></Card>
-      {aktive.map(p => <Card key={p.id}><div className="item-title"><div><b>{p.title}</b>{p.status === 'planned' && <span className="pill">geplant</span>}</div><span>{p.progress || 0}%</span></div>
+      <Card><div className="card-head"><h3>Neues Projekt</h3><ListTodo/></div>
+        <div className="form-row project-form">
+          <input placeholder="Projektname" value={form.title} onChange={e => setForm({...form, title: e.target.value})}/>
+          <input placeholder="Nächste konkrete Aktion" value={form.next_action} onChange={e => setForm({...form, next_action: e.target.value})}
+            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}/>
+          <button type="button" className="primary" onClick={add} disabled={adding || !form.title.trim()}>{adding ? '…' : 'Anlegen'}</button>
+        </div>
+      </Card>
+      {items === null && <Card><Empty>Lädt …</Empty></Card>}
+      {items !== null && aktive.length === 0 && <Card><Empty>Noch keine aktiven Projekte.</Empty></Card>}
+      {aktive.map(p => <Card key={p.id}>
+        <div className="item-title">
+          <div><b>{p.title}</b><span className="pill">{STATUS_LABELS[p.status || 'active'] || p.status}</span></div>
+          <span className="pct">{p.progress || 0}%</span>
+        </div>
         <div className="progress"><i style={{width: (p.progress || 0) + '%'}}/></div>
         <div className="goalctl">
-          <button onClick={() => step(p, -10)}>−10</button>
-          <input type="number" min="0" max="100" value={p.progress || 0} onChange={e => patch(p, {progress: Math.max(0, Math.min(100, num(e.target.value) || 0))})}/>
-          <button onClick={() => step(p, +10)}>+10</button>
-          <button className="donebtn" onClick={() => patch(p, {status: 'done', progress: 100})}>✓ Abschließen</button>
+          <button type="button" onClick={() => step(p, -10)}>−10</button>
+          <input type="number" min="0" max="100" inputMode="numeric" aria-label="Fortschritt" value={p.progress || 0}
+            onFocus={e => e.target.select()} onChange={e => patch(p, {progress: clampPct(e.target.value)})}/>
+          <button type="button" onClick={() => step(p, +10)}>+10</button>
+          <select value={p.status || 'active'} aria-label="Status" onChange={e => {
+            const status = e.target.value;
+            patch(p, status === 'done' ? {status, progress: 100} : {status, progress: status === 'active' && (p.progress || 0) >= 100 ? 90 : p.progress});
+          }}>
+            {Object.entries(STATUS_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+          <button type="button" className="donebtn" onClick={() => patch(p, {status: 'done', progress: 100})}>✓ Abschließen</button>
+          <button type="button" className="dangerbtn" title="Projekt löschen" aria-label="Projekt löschen" onClick={() => del(p)}><Trash2 size={14}/></button>
         </div>
-        <p><b>Nächste Aktion:</b> {p.next_action || '–'}</p></Card>)}
-      {fertig.length > 0 && <Card><div className="card-head"><h3>Abgeschlossene Projekte</h3><Check/></div>
-        {fertig.map(p => <div className="goal-item done-item" key={p.id}><div className="gi-head"><b>{p.title}</b><button className="mini" onClick={() => patch(p, {status: 'active', progress: 90})}>Wieder öffnen</button></div><p className="muted">100%</p></div>)}
+        <div className="next-action">
+          <span className="muted small">Nächste Aktion</span>
+          <InlineInput value={p.next_action || ''} placeholder="Was ist der nächste konkrete Schritt?" onCommit={v => patch(p, {next_action: v})}/>
+          <button type="button" className="secondary mini-btn" title="Als Top-3-Aufgabe für morgen übernehmen" onClick={() => pushTop3(p)}>
+            <ArrowRight size={14}/> Morgen Top 3
+          </button>
+        </div>
+        <p className="muted small">{areaName(areas, p.area)}</p>
+      </Card>)}
+      {fertig.length > 0 && <Card>
+        <button type="button" className="card-toggle" aria-expanded={showDone} onClick={() => setShowDone(v => !v)}>
+          <span className="card-head" style={{margin: 0}}><h3>Abgeschlossene Projekte ({fertig.length})</h3><ChevronDown size={17} className={showDone ? 'rot' : ''}/></span>
+        </button>
+        {showDone && fertig.map(p => <div className="goal-item done-item" key={p.id}>
+          <div className="gi-head"><b>{p.title}</b>
+            <span className="gi-actions">
+              <button type="button" className="mini" onClick={() => patch(p, {status: 'active', progress: 90})}>Wieder öffnen</button>
+              <button type="button" className="mini danger" title="Projekt löschen" aria-label="Projekt löschen" onClick={() => del(p)}><Trash2 size={12}/></button>
+            </span>
+          </div>
+          <p className="muted">100%</p>
+        </div>)}
       </Card>}
     </div>
-    <aside className="side-col"><Card><h3>Roadmap</h3><p>Jedes Projekt bekommt einen nächsten Schritt. Dieser kann direkt in deine Top 3 für morgen übernommen werden.</p><p className="muted">Fortschritt und Status kannst du auch im Board verschieben.</p></Card></aside>
+    <aside className="side-col"><Card><h3>Roadmap</h3><p>Jedes Projekt bekommt einen nächsten Schritt. Mit „Morgen Top 3“ landet er direkt in deiner Tagesplanung.</p><p className="muted">Fortschritt und Status kannst du auch im Board verschieben.</p></Card></aside>
   </div>;
 }
 
@@ -730,6 +1047,7 @@ function Board() {
   const [items, setItems] = useState(null);
   const [title, setTitle] = useState('');
   const [dragId, setDragId] = useState(null);
+  const [adding, setAdding] = useState(false);
   const isProj = lane === 'projects';
   const endpoint = isProj ? '/projects' : '/goals';
 
@@ -741,9 +1059,9 @@ function Board() {
     : ((it.active === false || (it.progress || 0) >= 100) ? 'done' : 'open');
 
   const patch = async (it, pu) => {
-    setItems(xs => xs.map(x => x.id === it.id ? {...x, ...pu} : x));
+    setItems(xs => (xs || []).map(x => x.id === it.id ? {...x, ...pu} : x));
     try { await api(endpoint + '/' + it.id, {method: 'PUT', body: JSON.stringify(pu)}); }
-    catch (e) { load(); }
+    catch (e) { load(); toast('Verschieben fehlgeschlagen: ' + e.message, 'err'); }
   };
 
   const moveTo = (it, col) => {
@@ -759,28 +1077,32 @@ function Board() {
   };
 
   const add = async () => {
-    if (!title.trim()) return;
+    if (!title.trim() || adding) return;
+    setAdding(true);
     const firstCol = BOARD_COLS[lane][0][0];
     const body = isProj
-      ? {title, status: firstCol, progress: 0, area: 'work'}
-      : {title, progress: 0};
-    const x = await api(endpoint, {method: 'POST', body: JSON.stringify(body)});
-    setItems(xs => [x, ...(xs || [])]);
-    setTitle('');
+      ? {title: title.trim(), status: firstCol, progress: 0, area: 'work'}
+      : {title: title.trim(), progress: 0};
+    try {
+      const x = await api(endpoint, {method: 'POST', body: JSON.stringify(body)});
+      setItems(xs => [x, ...(xs || [])]);
+      setTitle('');
+    } catch (e) { toast('Anlegen fehlgeschlagen: ' + e.message, 'err'); }
+    finally { setAdding(false); }
   };
 
   const cols = BOARD_COLS[lane];
-  return <div className="single">
+  return <div className="single board-single">
     <div className="ana-top">
       <div className="seg">
-        <button className={isProj ? 'on' : ''} onClick={() => setLane('projects')}>Projekte</button>
-        <button className={!isProj ? 'on' : ''} onClick={() => setLane('goals')}>Ziele</button>
+        <button type="button" className={isProj ? 'on' : ''} onClick={() => setLane('projects')}>Projekte</button>
+        <button type="button" className={!isProj ? 'on' : ''} onClick={() => setLane('goals')}>Ziele</button>
       </div>
       <div className="form-row board-add">
         <input placeholder={isProj ? 'Neues Projekt …' : 'Neues Ziel …'} value={title}
           onChange={e => setTitle(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter') add(); }}/>
-        <button className="primary" onClick={add}><CirclePlus size={16}/> Hinzufügen</button>
+          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}/>
+        <button type="button" className="primary" onClick={add} disabled={adding}><CirclePlus size={16}/> Hinzufügen</button>
       </div>
     </div>
     <div className="kanban">
@@ -790,7 +1112,7 @@ function Board() {
           onDragOver={e => e.preventDefault()}
           onDrop={e => { e.preventDefault(); const id = e.dataTransfer.getData('text/plain'); const it = (items || []).find(x => x.id === +id); if (it) moveTo(it, col); setDragId(null); }}>
           <div className="kcol-head"><b>{label}</b><span className="pill">{inCol.length}</span></div>
-          {items === null && <div className="empty-inline">Lädt …</div>}
+          {items === null && <Empty>Lädt …</Empty>}
           {items !== null && inCol.map(it => <div key={it.id} className={'kcard' + (dragId === it.id ? ' drag' : '')}
               draggable onDragStart={e => { e.dataTransfer.setData('text/plain', it.id); setDragId(it.id); }} onDragEnd={() => setDragId(null)}>
             <b>{it.title}</b>
@@ -799,12 +1121,12 @@ function Board() {
             <div className="kctl">
               <span className="muted small">{it.progress || 0}%</span>
               <span className="kctl-btns">
-                <button title="Zurück" onClick={() => { const c = cols.map(x => x[0]); const i = c.indexOf(colOf(it)); if (i > 0) moveTo(it, c[i - 1]); }}>‹</button>
-                <button title="Weiter" onClick={() => shift(it)}>›</button>
+                <button type="button" title="Zurück" aria-label="Karte zurückschieben" onClick={() => { const c = cols.map(x => x[0]); const i = c.indexOf(colOf(it)); if (i > 0) moveTo(it, c[i - 1]); }}>‹</button>
+                <button type="button" title="Weiter" aria-label="Karte weiterschieben" onClick={() => shift(it)}>›</button>
               </span>
             </div>
           </div>)}
-          {items !== null && inCol.length === 0 && <div className="empty-inline">Karte hierher ziehen</div>}
+          {items !== null && inCol.length === 0 && <Empty>Karte hierher ziehen</Empty>}
         </div>;
       })}
     </div>
@@ -827,52 +1149,65 @@ function Matrix() {
   const [title, setTitle] = useState('');
   const [quad, setQuad] = useState(2);
   const [info, setInfo] = useState('');
+  const [adding, setAdding] = useState(false);
   const load = () => { api('/matrix').then(setItems).catch(() => setItems([])); };
   useEffect(() => { load(); }, []);
 
   const add = async () => {
-    if (!title.trim()) return;
-    const x = await api('/matrix', {method: 'POST', body: JSON.stringify({title, quadrant: quad, kind: 'todo'})});
-    setItems(xs => [...(xs || []), x]);
-    setTitle('');
+    if (!title.trim() || adding) return;
+    setAdding(true);
+    try {
+      const x = await api('/matrix', {method: 'POST', body: JSON.stringify({title: title.trim(), quadrant: quad, kind: 'todo'})});
+      setItems(xs => [...(xs || []), x]);
+      setTitle('');
+    } catch (e) { toast('Anlegen fehlgeschlagen: ' + e.message, 'err'); }
+    finally { setAdding(false); }
   };
   const patch = async (it, pu) => {
-    setItems(xs => xs.map(x => x.id === it.id ? {...x, ...pu} : x));
+    setItems(xs => (xs || []).map(x => x.id === it.id ? {...x, ...pu} : x));
     try { await api('/matrix/' + it.id, {method: 'PUT', body: JSON.stringify(pu)}); }
-    catch (e) { load(); }
+    catch (e) { load(); toast('Speichern fehlgeschlagen: ' + e.message, 'err'); }
   };
   const del = async it => {
-    setItems(xs => xs.filter(x => x.id !== it.id));
-    await api('/matrix/' + it.id, {method: 'DELETE'});
+    const previous = items;
+    setItems(xs => (xs || []).filter(x => x.id !== it.id));
+    try { await api('/matrix/' + it.id, {method: 'DELETE'}); }
+    catch (e) { setItems(previous); toast('Löschen fehlgeschlagen: ' + e.message, 'err'); }
   };
   const importFrom = async kind => {
     setInfo('Importiere …');
     try {
-      const src = kind === 'goals' ? await api('/goals') : await api('/projects');
+      const [src, existingItems] = await Promise.all([api(kind === 'goals' ? '/goals' : '/projects'), api('/matrix')]);
+      const seen = new Set((existingItems || []).map(x => (x.title || '').trim().toLowerCase()));
       const offen = src.filter(s => kind === 'goals' ? s.active !== false && (s.progress || 0) < 100 : (s.status || 'active') !== 'done');
+      let added = 0, skipped = 0;
       for (const s of offen) {
-        await api('/matrix', {method: 'POST', body: JSON.stringify({title: (kind === 'goals' ? '🎯 ' : '📦 ') + s.title, kind, quadrant: 2})});
+        const t = (kind === 'goals' ? '🎯 ' : '📦 ') + s.title;
+        if (seen.has(t.trim().toLowerCase())) { skipped++; continue; }
+        await api('/matrix', {method: 'POST', body: JSON.stringify({title: t, kind, quadrant: 2})});
+        seen.add(t.trim().toLowerCase());
+        added++;
       }
-      setInfo(offen.length + ' übernommen');
+      setInfo(added + ' übernommen' + (skipped ? ', ' + skipped + ' bereits vorhanden' : ''));
       load();
-    } catch (e) { setInfo('Import fehlgeschlagen'); }
-    setTimeout(() => setInfo(''), 2500);
+    } catch (e) { setInfo('Import fehlgeschlagen'); toast('Import fehlgeschlagen: ' + e.message, 'err'); }
+    setTimeout(() => setInfo(''), 3000);
   };
 
-  return <div className="single">
+  return <div className="single board-single">
     <Card><div className="card-head"><h3>Neu einsortieren</h3><LayoutGrid/></div>
       <div className="form-row matrix-add">
         <input placeholder="Aufgabe, Ziel oder Projekt …" value={title}
           onChange={e => setTitle(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter') add(); }}/>
-        <select value={quad} onChange={e => setQuad(+e.target.value)}>
-          {QUADS.map(([q, l, d]) => <option key={q} value={q}>Q{q} · {l}</option>)}
+          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); add(); } }}/>
+        <select value={quad} aria-label="Quadrant" onChange={e => setQuad(+e.target.value)}>
+          {QUADS.map(([q, l]) => <option key={q} value={q}>Q{q} · {l}</option>)}
         </select>
-        <button className="primary" onClick={add}>Hinzufügen</button>
+        <button type="button" className="primary" onClick={add} disabled={adding || !title.trim()}>Hinzufügen</button>
       </div>
       <div className="button-row">
-        <button className="secondary" onClick={() => importFrom('goals')}>Ziele importieren</button>
-        <button className="secondary" onClick={() => importFrom('projects')}>Projekte importieren</button>
+        <button type="button" className="secondary" onClick={() => importFrom('goals')}>Ziele importieren</button>
+        <button type="button" className="secondary" onClick={() => importFrom('projects')}>Projekte importieren</button>
         {info && <span className="muted small">{info}</span>}
       </div>
     </Card>
@@ -884,15 +1219,15 @@ function Matrix() {
             <span className="quad-badge" style={{background: color}}>Q{q}</span>
             <div><b>{label}</b><small className="muted">{desc}</small></div>
           </div>
-          {items === null && <div className="empty-inline">Lädt …</div>}
-          {items !== null && inQ.length === 0 && <div className="empty-inline">leer</div>}
+          {items === null && <Empty>Lädt …</Empty>}
+          {items !== null && inQ.length === 0 && <Empty>leer</Empty>}
           {inQ.map(it => <div key={it.id} className={'mitem' + (it.done ? ' done' : '')}>
-            <button className="mcheck" onClick={() => patch(it, {done: !it.done})}>{it.done ? '✓' : ''}</button>
+            <button type="button" className="mcheck" aria-label={it.done ? 'Als offen markieren' : 'Als erledigt markieren'} onClick={() => patch(it, {done: !it.done})}>{it.done ? '✓' : ''}</button>
             <span className="mtitle" onClick={() => patch(it, {done: !it.done})}>{it.title}</span>
-            <select value={it.quadrant} onChange={e => patch(it, {quadrant: +e.target.value})} title="Verschieben">
-              {QUADS.map(([q2, l2]) => <option key={q2} value={q2}>Q{q2}</option>)}
+            <select value={it.quadrant} aria-label="Quadrant verschieben" onChange={e => patch(it, {quadrant: +e.target.value})}>
+              {QUADS.map(([q2]) => <option key={q2} value={q2}>Q{q2}</option>)}
             </select>
-            <button className="mdel" onClick={() => del(it)}><X size={14}/></button>
+            <button type="button" className="mdel" title="Löschen" aria-label="Aufgabe löschen" onClick={() => del(it)}><X size={14}/></button>
           </div>)}
         </Card>;
       })}
@@ -903,30 +1238,55 @@ function Matrix() {
 
 function Vision() {
   const [items, setItems] = useState({});
-  useEffect(() => { api('/visions').then(xs => setItems(Object.fromEntries(xs.map(x => [x.horizon, x.content])))); }, []);
-  const save = async h => { await api('/visions', {method: 'PUT', body: JSON.stringify({horizon: h, content: items[h] || ''})}); };
+  const [loading, setLoading] = useState(true);
+  const [busyH, setBusyH] = useState('');
+  useEffect(() => {
+    api('/visions').then(xs => setItems(Object.fromEntries(xs.map(x => [x.horizon, x.content]))))
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, []);
+  const save = async h => {
+    setBusyH(h);
+    try {
+      await api('/visions', {method: 'PUT', body: JSON.stringify({horizon: h, content: items[h] || ''})});
+      toast((HORIZON_LABELS[h] || h) + '-Vision gespeichert');
+    } catch (e) { toast('Speichern fehlgeschlagen: ' + e.message, 'err'); }
+    finally { setBusyH(''); }
+  };
   return <div className="vision-grid">
     {[['10y', '10 Jahre', 'Wie möchtest du leben?'], ['5y', '5 Jahre', 'Welche Richtung soll dein Leben haben?'], ['1y', 'Dieses Jahr', 'Was muss dieses Jahr konkret passieren?']].map(([h, t, p]) =>
-      <Card key={h}><div className="eyebrow">{h}</div><h2>{t}</h2><p className="muted">{p}</p><textarea className="visiontext" value={items[h] || ''} onChange={e => setItems({...items, [h]: e.target.value})} placeholder="Schreibe deine Vision …"/><button className="primary" onClick={() => save(h)}>Speichern</button></Card>)}
+      <Card key={h} className="vision-card">
+        <div className="eyebrow">{h}</div><h2>{t}</h2><p className="muted">{p}</p>
+        <textarea className="visiontext" value={items[h] || ''} disabled={loading} onChange={e => setItems({...items, [h]: e.target.value})} placeholder="Schreibe deine Vision …"/>
+        <button type="button" className="primary" onClick={() => save(h)} disabled={loading || busyH === h}>{busyH === h ? 'Speichert …' : 'Speichern'}</button>
+      </Card>)}
   </div>;
 }
 
 // ---- SVG-Liniendiagramm ohne externe Abhängigkeit ----------------------
 function LineChart({points, color}) {
-  const W = 640, H = 200, P = 10;
-  if (!points || points.length === 0) return <div className="empty-inline">Keine Daten in diesem Zeitraum.</div>;
+  const W = 640, H = 200, P = 12;
+  const gradId = React.useId().replace(/[^a-zA-Z0-9]/g, '');
+  if (!points || points.length === 0) return <Empty>Keine Daten in diesem Zeitraum.</Empty>;
   const vs = points.map(p => p.v);
   const min = Math.min(...vs), max = Math.max(...vs);
   const span = (max - min) || 1;
-  const x = i => P + i * (W - 2 * P) / Math.max(points.length - 1, 1);
+  const x = i => points.length === 1 ? W / 2 : P + i * (W - 2 * P) / (points.length - 1);
   const y = v => H - P - ((v - min) / span) * (H - 2 * P - 4) - 2;
   const pts = points.map((p, i) => x(i) + ',' + y(p.v)).join(' ');
   const avg = vs.reduce((a, b) => a + b, 0) / vs.length;
   const avgY = y(avg);
+  const bottom = H - P;
   return <div className="linechart">
-    <svg viewBox={'0 0 ' + W + ' ' + H} preserveAspectRatio="none" className="lc-svg">
+    <svg viewBox={'0 0 ' + W + ' ' + H} preserveAspectRatio="none" className="lc-svg" role="img" aria-label="Liniendiagramm">
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity="0.28"/>
+          <stop offset="100%" stopColor={color} stopOpacity="0.02"/>
+        </linearGradient>
+      </defs>
       <line x1={P} x2={W - P} y1={avgY} y2={avgY} stroke="#94a3b8" strokeDasharray="6 6" strokeWidth="1.5" opacity="0.7"/>
-      <polygon points={P + ',' + (H - P) + ' ' + pts + ' ' + (W - P) + ',' + (H - P)} fill={color} opacity="0.12"/>
+      <polygon points={P + ',' + bottom + ' ' + pts + ' ' + (W - P) + ',' + bottom} fill={'url(#' + gradId + ')'} opacity="0.9"/>
       <polyline points={pts} fill="none" stroke={color} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke"/>
       {points.length <= 45 && points.map((p, i) => <circle key={i} cx={x(i)} cy={y(p.v)} r="3" fill={color}/>)}
     </svg>
@@ -934,15 +1294,17 @@ function LineChart({points, color}) {
       <span>min <b>{min.toLocaleString('de-DE')}</b></span>
       <span>Ø <b>{avg.toLocaleString('de-DE', {maximumFractionDigits: 1})}</b></span>
       <span>max <b>{max.toLocaleString('de-DE')}</b></span>
-      <span className="muted">{points.length} Einträge · {points[0].d} → {points[points.length - 1].d}</span>
+      <span className="muted">{points.length} Einträge · {formatShort(points[0].d)} → {formatShort(points[points.length - 1].d)}</span>
     </div>
   </div>;
 }
 
-function Insights({data}) {
+function Insights() {
   const [range, setRange] = useState(90);
   const [metric, setMetric] = useState('mood');
   const [rows, setRows] = useState(null);
+  const [base, setBase] = useState(null);
+  useEffect(() => { api('/insights?days=30').then(setBase).catch(() => setBase(null)); }, []);
   useEffect(() => { setRows(null); api('/daily?days=' + range).then(setRows).catch(() => setRows([])); }, [range]);
   const METRICS = [
     ['mood', 'Stimmung', '#f59e0b'], ['day_rating', 'Tagesrating', '#ec4899'],
@@ -952,45 +1314,57 @@ function Insights({data}) {
   ];
   const cur = METRICS.find(m => m[0] === metric) || METRICS[0];
   const points = (rows || []).filter(r => r[metric] != null).map(r => ({d: r.day, v: r[metric]}));
-  return <div className="single">
+  return <div className="single trend-single">
     <Card>
       <div className="card-head"><h3>Langfristiger Trend</h3><TrendingUp/></div>
       <div className="trend-controls">
-        <div className="seg">
-          {[['mood', 'Stimmung'], ['day_rating', 'Rating'], ['productivity', 'Produktivität'], ['energy', 'Energie'], ['stress', 'Stress'], ['sleep_hours', 'Schlaf'], ['water_liters', 'Wasser']].map(([m, l]) =>
-            <button key={m} className={metric === m ? 'on' : ''} onClick={() => setMetric(m)}>{l}</button>)}
+        <div className="seg" role="group" aria-label="Kennzahl">
+          {METRICS.map(([m, l]) =>
+            <button type="button" key={m} className={metric === m ? 'on' : ''} onClick={() => setMetric(m)}>{l}</button>)}
         </div>
-        <div className="seg">
-          {[30, 90, 180, 365].map(r => <button key={r} className={range === r ? 'on' : ''} onClick={() => setRange(r)}>{r} Tage</button>)}
+        <div className="seg" role="group" aria-label="Zeitraum">
+          {[30, 90, 180, 365].map(r => <button type="button" key={r} className={range === r ? 'on' : ''} onClick={() => setRange(r)}>{r} Tage</button>)}
         </div>
       </div>
-      <LineChart points={points} color={cur[2]}/>
+      {rows === null ? <Empty>Lädt …</Empty> : <LineChart points={points} color={cur[2]}/>}
     </Card>
-    {!data
-      ? <Card><div className="empty-inline">Basislinie wird geladen …</div></Card>
+    {!base
+      ? <Card><Empty>Basislinie wird geladen …</Empty></Card>
       : <>
       <Card><div className="card-head"><h3>30-Tage-Basislinie</h3><TrendingUp/></div>
-        <div className="metric-grid">{[['Mood', data.mood_avg], ['Rating', data.rating_avg], ['Produktivität', data.productivity_avg], ['Schlaf', data.sleep_avg ? data.sleep_avg + ' h' : '–'], ['Wasser', data.water_avg ? data.water_avg + ' L' : '–'], ['Stress', data.stress_avg], ['Energie', data.energy_avg]].map(([k, v]) => <div className="metric" key={k}><span>{k}</span><b>{v ?? '–'}</b></div>)}</div>
+        <div className="metric-grid">{[['Mood', base.mood_avg], ['Rating', base.rating_avg], ['Produktivität', base.productivity_avg], ['Schlaf', base.sleep_avg ? showNum(base.sleep_avg) + ' h' : '–'], ['Wasser', base.water_avg ? showNum(base.water_avg) + ' L' : '–'], ['Stress', base.stress_avg], ['Energie', base.energy_avg]].map(([k, v]) => <div className="metric" key={k}><span>{k}</span><b>{v ?? '–'}</b></div>)}
+        </div>
       </Card>
-      <Card><h3>Gewohnheiten</h3>
-        <div className="metric-grid">{[['🏃 Laufen', data.running_days], ['🏋️ Kraft', data.strength_days], ['📖 Lesen', data.reading_days], ['💼 Kunden', data.customer_days], ['👥 Sozial', data.social_days]].map(([k, v]) => <div className="metric" key={k}><span>{k}</span><b>{v} Tage</b></div>)}</div>
-      </Card>
-      <aside/><aside/></>}
+      <Card><h3>Gewohnheiten · 30 Tage</h3>
+        <div className="metric-grid">{[['🏃 Laufen', base.running_days], ['🏋️ Kraft', base.strength_days], ['📖 Lesen', base.reading_days], ['💼 Kunden', base.customer_days], ['👥 Sozial', base.social_days]].map(([k, v]) => <div className="metric" key={k}><span>{k}</span><b>{v} Tage</b></div>)}</div>
+      </Card></>}
   </div>;
 }
 
-function Settings() {
+function Settings({authOn}) {
   const [s, setS] = useState({enabled: false, url: 'http://127.0.0.1:11434', model: 'llama3.2:3b', include_sensitive: false});
   const [result, setResult] = useState('');
-  const [models, setModels] = useState(undefined); // undefined = noch nicht geladen, [] = Fehler/leer
+  const [models, setModels] = useState(undefined); // undefined = noch nicht geladen
   const [busy, setBusy] = useState(false);
   const [test, setTest] = useState('');
+  const [savingSettings, setSavingSettings] = useState(false);
   useEffect(() => { api('/ollama/settings').then(setS); loadModels(); }, []);
   const loadModels = () => {
     setBusy(true);
     api('/ollama/models').then(d => setModels(d.models)).catch(() => setModels([])).finally(() => setBusy(false));
   };
-  const save = async () => { await api('/ollama/settings', {method: 'PUT', body: JSON.stringify(s)}); setResult('Einstellungen gespeichert'); loadModels(); };
+  const save = async () => {
+    if (!s.model.trim()) { toast('Bitte ein Modell auswählen oder eintragen.', 'err'); return; }
+    setSavingSettings(true);
+    try {
+      const saved = await api('/ollama/settings', {method: 'PUT', body: JSON.stringify(s)});
+      setS(saved);
+      setResult('Einstellungen gespeichert');
+      toast('Ollama-Einstellungen gespeichert');
+      loadModels();
+    } catch (e) { toast('Speichern fehlgeschlagen: ' + e.message, 'err'); }
+    finally { setSavingSettings(false); }
+  };
   const testModel = async () => {
     setTest('Teste "' + s.model + '" …');
     try {
@@ -1000,47 +1374,39 @@ function Settings() {
         const hint = (r.status === 404 || r.status === 410) ? ' → Modell ist veraltet oder nicht geladen, bitte ein anderes wählen.' : '';
         setTest('✗ Nicht nutzbar' + (r.status ? ' (HTTP ' + r.status + ')' : '') + ': ' + (r.detail || 'unbekannt') + hint);
       }
-    } catch (e) { setTest('✗ Ollama nicht erreichbar'); }
+    } catch (e) { setTest('✗ Ollama nicht erreichbar: ' + e.message); }
   };
-  const briefing = async () => {
-    try {
-      const r = await api('/ollama/briefing/' + today, {method: 'POST'});
-      setResult(r.response);
-    } catch (e) {
-      let msg = e.message;
-      try { msg = JSON.parse(e.message).detail || msg; } catch (_) {}
-      setResult('Ollama Fehler: ' + msg);
-    }
-  };
-  return <div className="single">
+  return <div className="single settings-single">
     <Card><div className="card-head"><h3>Lokale KI · Ollama</h3><Sparkles/></div>
       <Toggle label="Ollama aktivieren" value={s.enabled} onChange={v => setS({...s, enabled: v})}/>
-      <div className="form-row"><input value={s.url} onChange={e => setS({...s, url: e.target.value})} placeholder="Ollama-URL"/></div>
-      {models && models.length > 0
-        ? <div className="form-row model-row">
-            <select value={models.includes(s.model) ? s.model : ''} onChange={e => setS({...s, model: e.target.value})}>
-              {!models.includes(s.model) && <option value="">Modell wählen …</option>}
-              {models.map(m => <option key={m} value={m}>{m}</option>)}
-            </select>
-            <button className="secondary" onClick={loadModels} disabled={busy}><RefreshCw size={15}/> Neu laden</button>
-          </div>
-        : <div className="form-row model-row">
-            <input value={s.model} onChange={e => setS({...s, model: e.target.value})} placeholder="Modellname, z.B. llama3.2:3b"/>
-            <button className="secondary" onClick={loadModels} disabled={busy}><RefreshCw size={15}/> Modelle laden</button>
-          </div>}
-      {models && models.length === 0 && <p className="warnline">Ollama nicht erreichbar oder keine Modelle geladen. URL prüfen, dann: <code>ollama pull llama3.2:3b</code></p>}
-      {models && models.length > 0 && !models.includes(s.model) && <p className="warnline">Aktuell gewähltes Modell „{s.model}" ist auf dem Ollama-Server nicht geladen – bitte oben wählen.</p>}
-      <Toggle label="Sensible Daten an KI senden" value={s.include_sensitive} onChange={v => setS({...s, include_sensitive: v})}/>
+      <div className="settings-fields">
+        <Field label="Ollama-URL"><input value={s.url} onChange={e => setS({...s, url: e.target.value})} placeholder="http://127.0.0.1:11434"/></Field>
+        <Field label="Modell">
+          {models && models.length > 0
+            ? <select value={models.includes(s.model) ? s.model : ''} onChange={e => e.target.value && setS({...s, model: e.target.value})}>
+                {!models.includes(s.model) && <option value="">{s.model ? s.model + ' (nicht geladen)' : 'Modell wählen …'}</option>}
+                {models.map(m => <option key={m} value={m}>{m}</option>)}
+              </select>
+            : <input value={s.model} onChange={e => setS({...s, model: e.target.value})} placeholder="Modellname, z.B. llama3.2:3b"/>}
+        </Field>
+      </div>
       <div className="button-row">
-        <button className="primary" onClick={save}>Speichern</button>
-        <button className="secondary" onClick={testModel}>Modell testen</button>
-        <button className="secondary" onClick={briefing}>Tagesbriefing erzeugen</button>
+        <button type="button" className="secondary" onClick={loadModels} disabled={busy}><RefreshCw size={15}/>{busy ? 'Lade …' : 'Modelle laden'}</button>
+      </div>
+      {models && models.length === 0 && <p className="warnline">Ollama nicht erreichbar oder keine Modelle geladen. URL prüfen, dann im Container: <code>ollama pull llama3.2:3b</code></p>}
+      {models && models.length > 0 && !models.includes(s.model) && <p className="warnline">Aktuell gewähltes Modell „{s.model}" ist auf dem Ollama-Server nicht geladen – bitte oben wählen.</p>}
+      <Toggle label="Sensible Daten (z.B. Trading-Notizen) an KI senden" value={s.include_sensitive} onChange={v => setS({...s, include_sensitive: v})}/>
+      <div className="button-row">
+        <button type="button" className="primary" onClick={save} disabled={savingSettings}>{savingSettings ? 'Speichert …' : 'Einstellungen speichern'}</button>
+        <button type="button" className="secondary" onClick={testModel}>Modell testen</button>
       </div>
       {test && <pre className={'ai-result' + (test.startsWith('✓') ? ' okline' : '')}>{test}</pre>}
       {result && <pre className="ai-result">{result}</pre>}
+      <p className="muted small">Ein Tagesbriefing erzeugst du direkt auf der Heute-Seite.</p>
     </Card>
     <Card><div className="card-head"><h3>Eigene Check-Punkte</h3><Check/></div><CheckManager/></Card>
-    <Card><div className="card-head"><h3>Daten</h3><Wallet/></div><p className="muted">Deine Daten bleiben lokal. Exportiere regelmäßig ein Backup.</p><a className="primary linkbtn" href={API + '/export'}>JSON Export</a></Card>
+    <Card><div className="card-head"><h3>Daten</h3><Wallet/></div><p className="muted">Deine Daten bleiben lokal. Exportiere regelmäßig ein Backup (JSON mit allen Einträgen, Zielen, Projekten, Journal, Matrix und Checks).</p><a className="primary linkbtn" href={API + '/export'}>JSON-Export herunterladen</a></Card>
+    {authOn && <Card><div className="card-head"><h3>Zugang</h3><LogOut size={18}/></div><p className="muted">Der Passwortschutz ist aktiv. Beende deine Sitzung auf diesem Gerät.</p><a className="secondary linkbtn" href="/logout">Abmelden</a></Card>}
   </div>;
 }
 
@@ -1048,16 +1414,21 @@ function Analytics() {
   const [period, setPeriod] = useState('month');
   const [metric, setMetric] = useState('mood');
   const [data, setData] = useState(null);
-  useEffect(() => { Promise.all([api('/daily?days=730'), api('/journal?limit=500'), api('/goals'), api('/projects'), api('/trackers')]).then(([d, j, g, p, t]) => setData({d, j, g, p, t})).catch(() => setData({d: [], j: [], g: [], p: [], t: []})); }, []);
-  if (!data) return <div className="single"><Card><h3>Auswertung wird geladen …</h3></Card></div>;
+  useEffect(() => {
+    Promise.all([api('/daily?days=730'), api('/journal?limit=500'), api('/goals'), api('/projects')])
+      .then(([d, j, g, p]) => setData({d, j, g, p}))
+      .catch(() => setData({d: [], j: [], g: [], p: []}));
+  }, []);
+  if (!data) return <div className="single"><Card><Empty>Auswertung wird geladen …</Empty></Card></div>;
   const avr = a => a.length ? +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(1) : null;
   const hx = (hex, a) => { const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16); return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')'; };
   const monthNames = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
+  const emptyBucket = () => ({sleep: [], mood: [], rating: [], prod: [], water: [], run: 0, read: 0, work: 0, write: 0});
   const group = () => {
     const g = {};
     for (const e of data.d) {
       const k = period === 'day' ? e.day : period === 'month' ? e.day.slice(0, 7) : e.day.slice(0, 4);
-      const o = g[k] = g[k] || {sleep: [], mood: [], rating: [], prod: [], water: [], run: 0, read: 0, work: 0, write: 0};
+      const o = g[k] = g[k] || emptyBucket();
       if (e.sleep_hours != null) o.sleep.push(e.sleep_hours);
       if (e.mood != null) o.mood.push(e.mood);
       if (e.day_rating != null) o.rating.push(e.day_rating);
@@ -1069,17 +1440,19 @@ function Analytics() {
     }
     for (const en of data.j) {
       const k = period === 'day' ? en.day : period === 'month' ? en.day.slice(0, 7) : en.day.slice(0, 4);
-      (g[k] = g[k] || {sleep: [], mood: [], rating: [], prod: [], water: [], run: 0, read: 0, work: 0, write: 0}).write++;
+      (g[k] = g[k] || emptyBucket()).write++;
     }
     return g;
   };
   const g = group();
-  const keys = Object.keys(g).sort();
-  const last = keys.length ? keys[keys.length - 1] : null;
-  const prev = keys.length > 1 ? keys[keys.length - 2] : null;
+  const allKeys = Object.keys(g).sort();
+  const PERIOD_LIMIT = {day: 30, month: 12, year: 100};
+  const keys = allKeys.slice(-PERIOD_LIMIT[period]);
+  const last = allKeys.length ? allKeys[allKeys.length - 1] : null;
+  const prev = allKeys.length > 1 ? allKeys[allKeys.length - 2] : null;
   const vl = (key, field) => { const o = g[key]; if (field === 'mood') return avr(o.mood); if (field === 'sleep') return avr(o.sleep); if (field === 'rating') return avr(o.rating); if (field === 'prod') return avr(o.prod); if (field === 'water') return avr(o.water); return o[field] || 0; };
-  const dint = (c, p) => { if (c == null || p == null) return null; const D = +(c - p).toFixed(1); return D > 0 ? ['up', '▲ +' + D] : D < 0 ? ['down', '▼ ' + D] : ['flat', '—']; };
-  const mk = (label, color, ic, cval, pval, suf = '') => { const x = dint(cval, pval); return <div className="kpi" style={{'--c': color}}><div className="ic">{ic}</div><b>{cval != null ? cval : '–'}{suf}</b><div className="lbl">{label}</div>{x ? <span className={'delta ' + x[0]}>{x[1]}</span> : <span className="delta flat">—</span>}</div>; };
+  const dint = (c, p) => { if (c == null || p == null) return null; const D = +(c - p).toFixed(1); return D > 0 ? ['up', '▲ +' + showNum(D)] : D < 0 ? ['down', '▼ ' + showNum(D)] : ['flat', '—']; };
+  const mk = (label, color, ic, cval, pval, suf = '') => { const x = dint(cval, pval); return <div className="kpi" style={{'--c': color}}><div className="ic">{ic}</div><b>{cval != null ? showNum(cval) : '–'}{suf}</b><div className="lbl">{label}</div>{x ? <span className={'delta ' + x[0]}>{x[1]}</span> : <span className="delta flat">—</span>}</div>; };
   const moodC = last ? avr(g[last].mood) : null, moodP = prev ? avr(g[prev].mood) : null;
   const sleepC = last ? avr(g[last].sleep) : null, sleepP = prev ? avr(g[prev].sleep) : null;
   const runC = last ? g[last].run : 0, runP = prev ? g[prev].run : null;
@@ -1092,17 +1465,24 @@ function Analytics() {
   const cut = (() => { const d = new Date(); d.setDate(d.getDate() - 28); return fmtISO(d); })();
   const recent = data.d.filter(e => e.day >= cut);
   const habits = [{l: 'Laufen', have: recent.filter(e => e.running).length, need: 12, c: '#ef4444'}, {l: 'Lesen 30 min', have: recent.filter(e => e.reading_30min).length, need: 20, c: '#3b82f6'}, {l: 'Krafttraining', have: recent.filter(e => e.strength_training).length, need: 8, c: '#a855f7'}, {l: 'Stimmung ≥ 4', have: recent.filter(e => e.mood >= 4).length, need: 28, c: '#f59e0b'}, {l: 'Wasser ≥ 1,5 L', have: recent.filter(e => e.water_liters >= 1.5).length, need: 28, c: '#06b6d4'}];
-  const actGoals = data.g.filter(x => x.active);
-  const cell = (v, color, suf, max) => (v == null ? <td><span className="cellval">–</span></td> : <td><span className="cellval" style={{background: hx(color, max ? Math.min(.14 + v / max * .3, .42) : .14)}}>{v}{suf}</span></td>);
-  if (keys.length === 0) return <div className="ana"><Card><div className="empty">Noch keine Daten – trage deinen ersten Tag unter „Heute" ein.</div></Card></div>;
+  const actGoals = data.g.filter(x => x.active !== false);
+  const cell = (v, color, suf, max) => (v == null ? <td><span className="cellval">–</span></td> : <td><span className="cellval" style={{background: hx(color, max ? Math.min(.14 + v / max * .3, .42) : .14)}}>{showNum(v)}{suf}</span></td>);
+  if (allKeys.length === 0) return <div className="ana"><Card><Empty>Noch keine Daten – trage deinen ersten Tag unter „Heute" ein.</Empty></Card></div>;
   return <div className="ana">
-    <div className="ana-top"><h2>Auswertung</h2><div className="seg">{['day', 'month', 'year'].map(p => <button key={p} className={period === p ? 'on' : ''} onClick={() => setPeriod(p)}>{p === 'day' ? 'Tag' : p === 'month' ? 'Monat' : 'Jahr'}</button>)}</div></div>
+    <div className="ana-top"><h2>Auswertung</h2>
+      <div className="seg" role="group" aria-label="Periode">{[['day', 'Tag'], ['month', 'Monat'], ['year', 'Jahr']].map(([p, l]) => <button type="button" key={p} className={period === p ? 'on' : ''} onClick={() => setPeriod(p)}>{l}</button>)}</div>
+    </div>
     <div className="ana-kpis">{mk('Stimmung', '#f59e0b', <Brain size={17}/>, moodC, moodP)}{mk('Schlaf', '#8b5cf6', <Moon size={17}/>, sleepC, sleepP, ' h')}{mk('Laufen', '#ef4444', <Dumbbell size={17}/>, runC, runP, ' Tage')}{mk('Lesen', '#3b82f6', <BookOpen size={17}/>, readC, readP, ' Tage')}{mk('Schreiben', '#f97316', <CirclePlus size={17}/>, writeC, writeP, ' Einträge')}{mk('Projekte aktiv', '#6366f1', <Target size={17}/>, activeProjects.length, null)}</div>
-    <Card><div className="card-head"><h3>Trend · {period === 'day' ? 'Tage' : period === 'month' ? 'Monate' : 'Jahre'}</h3><div className="seg">{Object.keys(cfg).map(m => <button key={m} className={metric === m ? 'on' : ''} onClick={() => setMetric(m)}>{cfg[m].l}</button>)}</div></div><div className="bars">{keys.map(k => <div key={k} className="col"><span className="top">{vl(k, metric) != null ? vl(k, metric) : ''}</span><i style={{height: (Math.max(vl(k, metric) || 0, 0) / chartMax * 100) + '%', '--bc': cfg[metric].c}}/><small>{plabel(k)}</small></div>)}</div></Card>
-    <Card className="ana-table"><div className="card-head"><h3>Übersicht</h3></div><table><thead><tr><th>Periode</th><th>Stimmung</th><th>Schlaf</th><th>Wasser</th><th>Laufen</th><th>Lesen</th><th>Arbeit</th><th>Schreiben</th><th>Rating</th><th>Produktivität</th></tr></thead><tbody>{keys.map(k => { const o = g[k]; return <tr key={k}><td><b>{plabel(k)}</b></td>{cell(avr(o.mood), '#f59e0b', '', 6)}{cell(avr(o.sleep), '#8b5cf6', 'h', 12)}{cell(avr(o.water), '#06b6d4', ' L', 5)}{cell(o.run ? o.run : null, '#ef4444', ' ×')}{cell(o.read ? o.read : null, '#3b82f6', ' ×')}{cell(o.work ? o.work : null, '#64748b', ' ×')}{cell(o.write || null, '#f97316', ' ×')}{cell(avr(o.rating), '#ec4899', '', 10)}{cell(avr(o.prod), '#10b981', '', 10)}</tr>; })}</tbody></table></Card>
+    <Card><div className="card-head"><h3>Trend · {period === 'day' ? 'letzte 30 Tage' : period === 'month' ? 'letzte 12 Monate' : 'Jahre'}</h3>
+      <div className="seg" role="group" aria-label="Kennzahl">{Object.keys(cfg).map(m => <button type="button" key={m} className={metric === m ? 'on' : ''} onClick={() => setMetric(m)}>{cfg[m].l}</button>)}</div></div>
+      <div className="bars-scroll"><div className="bars" style={{minWidth: Math.max(keys.length * 22, 260) + 'px'}}>{keys.map(k =>
+        <div key={k} className="col" title={plabel(k) + ': ' + (vl(k, metric) ?? '–')}><span className="top">{vl(k, metric) != null ? vl(k, metric) : ''}</span><i style={{height: (Math.max(vl(k, metric) || 0, 0) / chartMax * 100) + '%', '--bc': cfg[metric].c}}/><small>{plabel(k)}</small></div>)}
+      </div></div>
+    </Card>
+    <Card className="ana-table"><div className="card-head"><h3>Übersicht</h3></div><table><thead><tr><th>Periode</th><th>Stimmung</th><th>Schlaf</th><th>Wasser</th><th>Laufen</th><th>Lesen</th><th>Arbeit</th><th>Schreiben</th><th>Rating</th><th>Produktivität</th></tr></thead><tbody>{keys.slice().reverse().map(k => { const o = g[k]; return <tr key={k}><td><b>{plabel(k)}</b></td>{cell(avr(o.mood), '#f59e0b', '', 6)}{cell(avr(o.sleep), '#8b5cf6', 'h', 12)}{cell(avr(o.water), '#06b6d4', ' L', 5)}{cell(o.run ? o.run : null, '#ef4444', ' ×')}{cell(o.read ? o.read : null, '#3b82f6', ' ×')}{cell(o.work ? o.work : null, '#64748b', ' ×')}{cell(o.write || null, '#f97316', ' ×')}{cell(avr(o.rating), '#ec4899', '', 10)}{cell(avr(o.prod), '#10b981', '', 10)}</tr>; })}</tbody></table></Card>
     <Card><div className="card-head"><h3>Zieltreue · letzte 4 Wochen</h3><TrendingUp size={18}/></div>{habits.map(h => { const pct = Math.min(100, Math.round(h.have / h.need * 100)); const col = pct >= 70 ? '#10b981' : pct >= 40 ? '#f59e0b' : '#ef4444'; return <div className="habit-rate" key={h.l}><span className="row-lbl">{h.l}</span><div className="track"><div className="fill" style={{width: pct + '%', '--hbc': col}}/></div><span className="val">{h.have}/{h.need} · {pct}%</span></div>; })}</Card>
     <div className="ana-cols">
-      <Card><div className="card-head"><h3>Ziele</h3><Target size={18}/></div>{actGoals.length ? actGoals.map(gl => <div className="goal-item" key={gl.id}><div className="gi-head"><b>{gl.title}</b><span>{gl.progress}%</span></div><div className="progress"><i style={{width: gl.progress + '%'}}/></div><p className="muted">{gl.horizon} · {gl.area}</p></div>) : <p className="muted">Noch keine Ziele angelegt.</p>}</Card>
+      <Card><div className="card-head"><h3>Ziele</h3><Target size={18}/></div>{actGoals.length ? actGoals.map(gl => <div className="goal-item" key={gl.id}><div className="gi-head"><b>{gl.title}</b><span>{gl.progress}%</span></div><div className="progress"><i style={{width: gl.progress + '%'}}/></div><p className="muted">{HORIZON_LABELS[gl.horizon] || gl.horizon} · {gl.area}</p></div>) : <p className="muted">Noch keine Ziele angelegt.</p>}</Card>
       <Card><div className="card-head"><h3>Aktive Projekte</h3><ListTodo size={18}/></div>{activeProjects.length ? activeProjects.map(p => <div className="goal-item" key={p.id}><div className="gi-head"><b>{p.title}</b><span>{p.progress}%</span></div><div className="progress"><i style={{width: p.progress + '%'}}/></div><p className="muted">Nächster Schritt: {p.next_action || '–'}</p></div>) : <p className="muted">Noch keine Projekte angelegt.</p>}</Card>
     </div>
   </div>;

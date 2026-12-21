@@ -1,77 +1,119 @@
 # BulletJournal – Dein persönliches Life-OS
 
-Eine selbstgehostete, datenschutzfreundliche Bullet-Journal-Anwendung mit lokaler KI-Unterstützung durch Ollama. Alle Daten bleiben auf deinem Rechner.
+Eine selbstgehostete, datenschutzfreundliche Bullet-Journal-Anwendung mit lokaler KI-Unterstützung durch Ollama. Alle Daten bleiben auf deinem Rechner – keine Cloud, keine externen Fonts, kein Tracking.
 
 ---
 
-## Installation (Proxmox / Debian / Ubuntu)
+## Installation (Proxmox VE)
 
-**One-Liner – einfach kopieren und ausführen:**
+**One-Liner – auf dem Proxmox-Host als root ausführen:**
 
 ```bash
-bash -c "$(wget -qLO - https://github.com/HatchetMan111/BulletJournal/raw/main/install.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/HatchetMan111/BulletJournal/main/install.sh)"
 ```
 
-Das installiert automatisch:
-- Python 3 + FastAPI-Backend in einem venv
-- Node.js + Frontend-Build (Vite/React -> statische Dateien)
-- Systemd-Service (`bulletjournal.service`)
-- Datenbank unter `/opt/bulletjournal/data/`
+Das Script erstellt einen **unprivilegierten Debian-LXC-Container** und installiert darin:
+- Python 3 + FastAPI-Backend in einem eigenen venv
+- Node.js + Frontend-Build (Vite/React → statische Dateien, inkl. PWA-Service-Worker)
+- Systembenutzer `bulletjournal` + systemd-Service `bulletjournal.service` (Autostart, `Restart=always`)
+- SQLite-Datenbank unter `/opt/bulletjournal/data/`
+
+**Optionen** (hinter dem schließenden Anführungszeichen mit `--` übergeben):
+
+```bash
+# Nicht-interaktiv mit eigener ID und App-Passwort
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/HatchetMan111/BulletJournal/main/install.sh)" \
+  -- --non-interactive --id 250 --pw "mein-passwort"
+
+# Vorhandene Installation aktualisieren (Daten bleiben erhalten)
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/HatchetMan111/BulletJournal/main/install.sh)" \
+  -- --update --id 250
+```
+
+| Option | Bedeutung |
+|---|---|
+| `--update` | Bestehende Installation aktualisieren (Code + Abhängigkeiten neu, `/opt/bulletjournal/data` bleibt erhalten) |
+| `--id N` | Container-ID (Default: nächste freie ID) |
+| `--pw PASSWORT` | App-Passwortschutz setzen (leer = kein Login) |
+| `--no-pw` | Passwortschutz bei `--update` entfernen |
+| `--cores N` / `--memory MB` / `--disk GB` | Ressourcen (Default: 2 vCPU / 2048 MB / 4 GB) |
+| `--storage NAME` | Storage für rootfs (Default: automatisch – Thin-Pool nur mit Reserve, sonst `dir`) |
+| `--ip CIDR` / `--gateway IP` | Statische IP statt DHCP |
+| `--bridge NAME` | Netzwerk-Bridge (Default: `vmbr0`) |
+| `--root-pw PASSWORT` | Root-Passwort im Container (Default: generiert) |
+| `--non-interactive` | Keine Rückfragen (auch per Env: `CTID CPU RAM DISK STORAGE APP_PASSWORD …`) |
+| `--debug` | Bash-Trace (`set -x`) |
+| `--help` | Hilfe anzeigen |
 
 **Nach der Installation:**
-- URL: `http://<DEINE-IP>:8000`
-- Optionaler Passwortschutz (wird im Installer abgefragt, Anmelde-Seite im Browser)
-- Service: `systemctl status bulletjournal`
-- Logs: `journalctl -u bulletjournal -f`
-- Daten-Export: `http://<DEINE-IP>:8000/api/export`
+- URL: `http://<CT-IP>:8000`
+- Optionaler Passwortschutz (Anmelde-Seite im Browser, Sitzung 30 Tage)
+- Service: `pct exec <ID> -- systemctl status bulletjournal`
+- Logs: `pct exec <ID> -- journalctl -u bulletjournal -f`
+- Daten-Export: `http://<CT-IP>:8000/api/export` (JSON mit allen Tabellen)
 
-**Optional – Ollama für KI-Briefing:**
+**Ressourcen-Tabelle:**
+
+| Lastprofil | vCPU | RAM | Disk |
+|---|---|---|---|
+| leicht (statisch, wenig Traffic) | 1 | 512–1024 MB | 4–8 GB |
+| **BulletJournal (Default: Python + React-Build, Einzelnutzer)** | **2** | **2048 MB** | **4 GB** |
+| build-/datenintensiv (viele Jahre Daten, Ollama im CT) | 2–4 | 4096 MB+ | 8 GB+ |
+
+**Optional – Ollama für KI-Briefing im Container:**
 ```bash
-curl -fsSL https://ollama.com/install.sh | sh
-ollama pull llama3.2:3b
+pct exec <ID> -- bash -c "curl -fsSL https://ollama.com/install.sh | sh && ollama pull llama3.2:3b"
 ```
+Danach in der App unter **Einstellungen** Ollama aktivieren (URL `http://127.0.0.1:11434`) und das Modell auswählen.
+
+**Deinstallieren:**
+```bash
+pct stop <ID> && pct destroy <ID> --purge
+```
+Vorher ggf. Backup über `/api/export` oder `/opt/bulletjournal/data/bulletjournal.db` sichern.
 
 ---
 
 ## Features
 
 ### Tägliches Journaling
-- **Mood-Tracking** (1–6 Emoji-Skala)
-- **Tagesrating, Produktivität, Energie, Stress** (je 1–10)
-- **Schlaf & Wasseraufnahme** protokollieren (Dezimal-Komma erlaubt: `7,5`)
-- **Daily Check**: Laufen, Krafttraining, Lesen, Selbst kochen, Neue Menschen, Neuer Kunde – **plus eigene Check-Punkte**, die du frei anlegen kannst
-- **Übersichts-Seite**: alle Felder des Tages auf einer Seite eintragen
+- **Mood-Tracking** (1–6 Emoji-Skala), **Tagesrating, Produktivität, Energie, Stress** (1–10), **Schlaf & Wasser** (Dezimal-Komma erlaubt: `7,5`)
+- **Daily Check** mit sechs festen Gewohnheiten **plus eigenen Check-Punkten** (z. B. `🧘 Meditiert` – führendes Emoji wird als Icon erkannt)
+- **Übersicht**-Seite: alle Felder eines beliebigen Tages auf einer Seite – mit Tages-Navigation (‹ ›) und Datumswahl
 
 ### Reflexion & Dankbarkeit
 - Highlight, Erfolg, Arbeit, Lustiges, Gelernt, Dankbarkeit, Weisheit
-- Zukunftsfelder: Was habe ich heute für mein zukünftiges Leben getan?
-- **Morgen · Top 3**: Plane abends die 3 wichtigsten Aufgaben für morgen
+- Zukunftsfeld: Was habe ich heute für mein zukünftiges Leben getan?
+- **Morgen · Top 3**: abends die 3 wichtigsten Aufgaben planen – am nächsten Tag abhakbar in „Deine Top 3 heute“
+- **Gestern im Rückblick**: Gesamtbilanz-Ring, Kennzahlen-Balken, Check-Zähler und Highlight
 
-### Ziele & Projekte
-- **Ziele** mit Horizon (1 Jahr / 5 Jahre / 10 Jahre) und Fortschritt – direkt prozentweise steuerbar und abschließbar
-- **Projekte** mit nächster Aktion, Fortschritt und Status (geplant / in Arbeit / erledigt)
-- **Kanban-Board**: Projekte & Ziele per Drag & Drop (mobil per Pfeile) durch Spalten schieben
-- **Eisenhower-Matrix**: Aufgaben, Ziele und Projekte nach wichtig/dringend in 4 Quadranten einsortieren – inkl. Import bestehender Ziele/Projekte
-- **Vision**: 10-Jahres-, 5-Jahres- und Jahresvision als Text
+### Ziele, Projekte & Planung
+- **Ziele** mit Horizont (1 Jahr / 5 Jahre / 10 Jahre), Lebensbereich, Fortschritt, Abschließen/Wiederöffnen und Löschen
+- **Projekte** mit Status (Geplant / In Arbeit / Erledigt), nächster Aktion (inline editierbar) und **„Morgen Top 3“**-Übernahme
+- **Kanban-Board**: Projekte & Ziele per Drag & Drop (mobil mit ‹ › Pfeilen) verschieben
+- **Eisenhower-Matrix**: 4 Quadranten, Import bestehender Ziele/Projekte (ohne Duplikate)
+- **Vision**: 10-Jahres-, 5-Jahres- und Jahresvision
+- **Tages-Fortschritt**: Ziele/Projekte an einem Tag in Prozent bewegen – wird direkt ins Ziel/Projekt übernommen und tageweise protokolliert
 
 ### Auswertung & Trends
-- **KPI-Dashboard**: Stimmung, Schlaf, Laufen, Lesen, Schreiben im Vergleich
-- **Trend-Diagramme** nach Tag, Monat oder Jahr
-- **Trends**: echte Liniendiagramme (30/90/180/365 Tage) für jeden Kennwert – Langzeittrend auf einen Blick
-- **Zieltreue-Tracker**: Gewohnheiten über 4 Wochen visualisieren
-- **30-Tage-Baseline**: Durchschnittswerte für alle Kennzahlen
+- **Auswertung** mit KPI-Karten (Trend vs. Vorperiode), Balkendiagramm nach Tag/Monat/Jahr (letzte 30 Tage / 12 Monate, horizontal scrollbar), sortierbarer Tabelle, Zieltreue der letzten 4 Wochen
+- **Trends**: Liniendiagramm (30/90/180/365 Tage) für Stimmung, Rating, Produktivität, Energie, Stress, Schlaf, Wasser + 30-Tage-Basislinie + Gewohnheiten
 
-### Ollama-KI-Briefing
-- Lokale KI erstellt ein Tagesbriefing
-- **Modell-Auswahl**: listet die Modelle, die tatsächlich auf deinem Ollama-Server geladen sind – kein Rätselraten mehr bei Modellnamen
-- Vergleicht dich mit deiner eigenen Basislinie
+### Journal
+- Schnelleinträge mit Tag und Kategorie (Notiz, Idee, Erkenntnis, Dankbarkeit), Löschen einzelner Einträge
+
+### Lokale KI (Ollama, optional)
+- **Tagesbriefing** direkt auf der Heute-Seite erzeugen
+- Modell-Auswahl aus den tatsächlich geladenen Ollama-Modellen + Modell-Test
+- Sensible Daten (z. B. Trading-Notizen) optional ausschließen
 - Formuliert **Hypothesen statt Diagnosen**
-- Sensible Daten können optional ein- oder ausgeschaltet werden
 
-### Daten & Export
-- **JSON-Export** aller Daten über die API
-- **SQLite-Datenbank** lokal gespeichert
-- Automatisches Schema-Migration bei Updates
+### Daten, PWA & Mobil
+- **JSON-Export** aller Tabellen (Tagesdaten, Ziele, Projekte, Visionen, Journal, Matrix, Checks, Fortschritt, Einstellungen)
+- **PWA** mit Manifest, Icons und Service Worker (Offline-Shell für Assets; API immer live)
+- **Hash-Routing** (`#goals`, `#analytics` …): Reload und Browser-Zurück bleiben auf der Seite
+- Mobile-optimiert: kein horizontales Scrollen (320–430 px getestet), 16-px-Eingaben gegen iOS-Zoom, Bottom-Navigation mit Safe-Area, „Mehr“-Sheet, Touch-Ziele ≥ 40 px
+- **Automatische Schema-Migration** bei Updates (neue Spalten/Tabellen, SQLite mit WAL)
 
 ---
 
@@ -80,27 +122,24 @@ ollama pull llama3.2:3b
 | Komponente | Technologie |
 |---|---|
 | Backend | Python 3.11+ / FastAPI / SQLAlchemy / SQLite |
-| Frontend | React 18 / JSX / Lucide Icons |
-| Styling | CSS (kein Framework) |
-| KI | Ollama (optional) |
+| Frontend | React 18 / JSX / Lucide Icons / Vite 5 |
+| Styling | CSS mit Design-Tokens (kein Framework, keine externen Fonts) |
+| KI | Ollama (optional, lokal) |
 
 ---
 
-## Schnellstart
+## Schnellstart (Entwicklung)
 
 ### 1. Backend starten
 
 ```bash
-pip install fastapi uvicorn sqlalchemy httpx pydantic
-cd BulletJournalClaudeVerbessert
+pip install -r requirements.txt
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-Die API ist dann unter `http://localhost:8000` erreichbar.
+Die API ist dann unter `http://localhost:8000` erreichbar. Mit `BULLETJOURNAL_DATA_DIR=/pfad` lässt sich der Datenordner umlenken, mit `BULLETJOURNAL_PASSWORD=...` der Passwortschutz aktivieren.
 
 ### 2. Frontend
-
-Das Frontend liegt unter `frontend/` (Vite + React). Entwicklung:
 
 ```bash
 cd frontend
@@ -118,7 +157,6 @@ npm run build      # erstellt frontend/dist/ – wird vom Backend ausgeliefert
 ### 3. Ollama (optional)
 
 ```bash
-# Ollama installieren und Modell laden
 ollama pull llama3.2:3b
 ```
 
@@ -130,27 +168,30 @@ In den Einstellungen der App Ollama aktivieren und URL/Modell konfigurieren.
 
 | Methode | Pfad | Beschreibung |
 |---|---|---|
-| `GET` | `/api/health` | Gesundheitscheck |
+| `GET` | `/api/health` | Gesundheitscheck (+ `auth`-Flag) |
 | `GET` | `/api/meta` | Lebensbereiche & heute |
-| `GET` | `/api/dashboard` | Dashboard-Daten (heute, gestern, letzte 7 Tage) |
+| `GET` | `/api/dashboard` | Dashboard-Daten (heute, gestern, letzte 7 Tage, Check-Zähler) |
 | `GET` | `/api/daily/{day}` | Tageseintrag lesen |
 | `PUT` | `/api/daily` | Tageseintrag schreiben (Tag im Body) |
 | `GET` | `/api/daily?days=90` | Letzte X Tage auflisten |
 | `GET` | `/api/insights?days=30` | Statistiken & Trends |
 | `GET/POST` | `/api/goals` | Ziele verwalten |
-| `PUT` | `/api/goals/{id}` | Ziel: Fortschritt & abschließen |
+| `PUT/DELETE` | `/api/goals/{id}` | Ziel aktualisieren / löschen |
 | `GET/POST` | `/api/projects` | Projekte verwalten |
-| `PUT` | `/api/projects/{id}` | Projekt: Fortschritt, Status (Kanban) |
+| `PUT/DELETE` | `/api/projects/{id}` | Projekt aktualisieren / löschen |
 | `GET/POST/PUT/DELETE` | `/api/matrix` | Eisenhower-Matrix (Q1–Q4) |
 | `GET/PUT` | `/api/visions` | Visionen (10y/5y/1y) |
 | `PUT` | `/api/checks/{day}` | Eigene Check-Punkte pro Tag abhaken |
-| `GET/POST/DELETE` | `/api/checks` | Eigene Check-Punkte verwalten |
+| `GET/POST` | `/api/checks` | Eigene Check-Punkte auflisten / anlegen |
+| `DELETE` | `/api/checks/{id}` | Eigenen Check-Punkt entfernen |
 | `GET/PUT` | `/api/progress/{day}` | Tages-Fortschritt an Zielen/Projekten (%) |
 | `GET/POST` | `/api/trackers` | Tracker verwalten |
 | `GET/POST` | `/api/journal` | Journal-Einträge |
-| `GET` | `/api/export` | Daten als JSON exportieren |
-| `PUT` | `/api/ollama/settings` | Ollama-Einstellungen |
-| `GET` | `/api/ollama/models` | Geladene Ollama-Modelle abfragen |
+| `DELETE` | `/api/journal/{id}` | Journal-Eintrag löschen |
+| `GET` | `/api/export` | Alle Daten als JSON exportieren |
+| `GET/PUT` | `/api/ollama/settings` | Ollama-Einstellungen |
+| `GET` | `/api/ollama/models` | Geladene Ollama-Modelle (unerreichbar → leere Liste, `reachable: false`) |
+| `POST` | `/api/ollama/check-model` | Modell-Test |
 | `POST` | `/api/ollama/briefing/{day}` | KI-Tagesbriefing |
 
 ---
@@ -168,6 +209,37 @@ In den Einstellungen der App Ollama aktivieren und URL/Modell konfigurieren.
 - Inspiration & Kreativität
 - Umgebung & Lebensqualität
 - Sinn, Werte & Vision
+
+### Sicherheit
+- Optionaler Passwortschutz (`BULLETJOURNAL_PASSWORD` oder `/opt/bulletjournal/data/app.password`, 600, Besitzer = Dienstuser)
+- HMAC-signierte Session-Cookies (`HttpOnly`, `SameSite=Lax`)
+- Dienst läuft als eigener Systembenutzer `bulletjournal` (nicht root), systemd-Härtung (`NoNewPrivileges`, `ProtectSystem=full`, `ProtectHome`, `PrivateTmp`)
+- Keine Cloud-Abhängigkeiten, keine externen Schriftarten/CDNs
+
+---
+
+## Stolpersteine (LXC)
+
+- **Erster Build** dauert ein bis drei Minuten (Node.js + Vite-Build); das Script wartet auf Service und HTTP-Endpunkte.
+- **Storage**: `local-lvm` (Thin-Pool) wird nur gewählt, wenn nach der Disk noch mind. 25 % (min. 5 GB) frei bleiben; sonst fällt das Script auf `local`/`dir` zurück. Reicht nirgends genug Platz, bricht es vor `pct create` mit klarer Meldung ab – `STORAGE=<name>` oder kleinere `--disk` helfen.
+- **Template**: Das Script nutzt Debian 13 (Fallback 12) passend zur Host-Architektur aus `pveam available` bzw. `local`.
+- **Passwortschutz**: Mit gesetztem App-Passwort liefert `/` einen 302 auf `/login` – das ist gewollt; `/api/health`, `/manifest.json`, `/sw.js` und Icons bleiben für Verifikation/PWA öffentlich.
+- **Ollama** ist nicht Teil der Grundinstallation (RAM!). Optional im Container nachinstallieren (siehe oben) oder auf einem anderen Host laufen lassen und die URL in den Einstellungen setzen.
+- **Reboot-Hinweis**: Container startet dank `onboot: 1` automatisch; Service ist über systemd `enabled`.
+
+---
+
+## Tests & Verifikation
+
+_Live-Test auf Proxmox VE wird nach dem Push über den veröffentlichten One-Liner ergänzt._
+
+Lokal geprüft (2026-12-21):
+- `bash -n install.sh` und `shellcheck -S warning install.sh` → sauber
+- `npm ci && npm run build` → erfolgreich
+- Backend-API-Tests (35 Checks: Daily-Konvertierung, Validierung, Checks mit Emoji-Split, Ziele/Projekte/Journal/Matrix inkl. DELETE, Progress-Cascade, Export-Vollständigkeit, Ollama-URL-Validierung) → 35/35 grün
+- Playwright-Desktop-Flow (Speichern, Hash-Routing, Ziel/Projekt/Journal/Matrix/Vision anlegen, Top-3-Übernahme, Modal/Escape, Trends/Auswertung) → grün
+- Playwright-Mobile-Check über alle 11 Seiten + Modal + Mehr-Sheet bei 320/360/375/390/414/430 px: kein horizontales Scrollen, keine Überläufer, alle Eingaben ≥ 16 px, `overflow-x: clip` + `overscroll-behavior-x: none` → 0 Probleme
+- Login-Seite (Passwortschutz) bei 320/390 px + Login-Flow → grün
 
 ---
 
