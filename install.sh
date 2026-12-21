@@ -660,6 +660,8 @@ update_script() {
   fi
 
   msg_info "Aktualisiere ${APP_NAME} aus ${REPO_URL} (${REPO_BRANCH}) – Daten bleiben erhalten"
+  # Dienst vor dem Daten-Backup stoppen, damit SQLite/WAL konsistent kopiert wird.
+  pct exec "$CTID" -- systemctl stop "$SERVICE_NAME" 2>/dev/null || true
   install_app
   configure_password
   setup_service
