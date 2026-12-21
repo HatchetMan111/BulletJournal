@@ -657,7 +657,7 @@ summary() {
   printf '  Update     : bash -c "$(curl -fsSL https://raw.githubusercontent.com/HatchetMan111/BulletJournal/main/install.sh)" -- --update --id %s\n' "$CTID"
   printf '  Konsole    : pct enter %s\n' "$CTID"
   printf '\n'
-  printf '  %sWichtig:%s URL genau mit Port %s:8000 und http:// (nicht https://) öffnen.\n' "$YW" "$CL" "$APP_PORT"
+  printf '  %sWichtig:%s URL genau so öffnen: %shttp://%s:%s%s (http, nicht https).\n' "$YW" "$CL" "$GN" "$CT_IP" "$APP_PORT" "$CL"
   printf '  %sTipp – lokale KI (Ollama) im Container:%s\n' "$YW" "$CL"
   printf '    pct exec %s -- bash -c "curl -fsSL https://ollama.com/install.sh | sh && ollama pull llama3.2:3b"\n' "$CTID"
   printf '    Danach in der App unter Einstellungen aktivieren (URL http://127.0.0.1:11434).\n\n'
