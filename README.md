@@ -231,14 +231,22 @@ In den Einstellungen der App Ollama aktivieren und URL/Modell konfigurieren.
 
 ## Tests & Verifikation
 
-_Live-Test auf Proxmox VE wird nach dem Push über den veröffentlichten One-Liner ergänzt._
+**Real auf Proxmox VE 9.1.1 getestet (2026-12-21, ProxSmartHome `10.120.1.11`, Commit `b9dcf40`):**
+- **Frischer Install** über den veröffentlichten One-Liner (`raw.githubusercontent.com/HatchetMan111/BulletJournal/main/install.sh`, Raw-URL HTTP 200, SHA-256 identisch mit lokal) mit `--non-interactive --pw …` → **Exit 0**
+- CT **119** `bulletjournal` @ `10.120.1.232:8000`, Template `debian-13-standard_13.6-1_amd64.tar.zst`, Storage `local` (Thin-Pool `local-lvm` hatte nicht genug Reserve → Regel griff korrekt), 2 vCPU / 2048 MB / 4 GB Disk
+- `pct config 119`: `hostname: bulletjournal`, `unprivileged: 1`, `onboot: 1`, `features: nesting=1,keyctl=1`, `net0` mit `firewall=1`
+- systemd: `bulletjournal.service` **active**, `User=bulletjournal` (nicht root), Datenordner `750`, `app.password` `600 bulletjournal:bulletjournal`; Prozess läuft als `bulletjournal` (UID 999)
+- HTTP: `GET /` = `302 → /login` (Login-Seite enthält „Anmelden“), `GET /api/health` = `200` (`auth:true`), `GET /api/daily/…` ohne Login = `401`, `/sw.js` = `200`, `/manifest.json` = `200`, `/icon-192.png` = `200`, `/api/export` = `200`
+- **Reboot-Test** (`pct reboot 119`): Service sofort wieder `active`, IP unverändert `10.120.1.232`, `/` = `302`, `/api/health` = `200`, SQLite-Daten (Tageseintrag, Ziel, Check) erhalten
+- **Update-Test** (derselbe veröffentlichte One-Liner mit `--update --id 119`, ohne `--pw`): **Exit 0**, „Bestehender Passwortschutz bleibt erhalten“, Passwortdatei + alle Daten erhalten (Tageseintrag, Ziel, Check), Service `active`, HTTP wieder grün
+- **UI-Mobile-Check** (Playwright gegen `http://10.120.1.232:8000`): alle 11 Seiten + Tages-Modal bei 320/360/375/390/414/430 px → **0 Probleme** (kein horizontales Scrollen, keine Überläufer, alle Eingaben ≥ 16 px, `overflow-x: clip` + `overscroll-behavior-x: none`), keine Konsolenfehler; Desktop-Smoke (Login, Speichern, Hash-Routing) grün
 
 Lokal geprüft (2026-12-21):
 - `bash -n install.sh` und `shellcheck -S warning install.sh` → sauber
 - `npm ci && npm run build` → erfolgreich
 - Backend-API-Tests (35 Checks: Daily-Konvertierung, Validierung, Checks mit Emoji-Split, Ziele/Projekte/Journal/Matrix inkl. DELETE, Progress-Cascade, Export-Vollständigkeit, Ollama-URL-Validierung) → 35/35 grün
 - Playwright-Desktop-Flow (Speichern, Hash-Routing, Ziel/Projekt/Journal/Matrix/Vision anlegen, Top-3-Übernahme, Modal/Escape, Trends/Auswertung) → grün
-- Playwright-Mobile-Check über alle 11 Seiten + Modal + Mehr-Sheet bei 320/360/375/390/414/430 px: kein horizontales Scrollen, keine Überläufer, alle Eingaben ≥ 16 px, `overflow-x: clip` + `overscroll-behavior-x: none` → 0 Probleme
+- Playwright-Mobile-Check über alle 11 Seiten + Modal + Mehr-Sheet bei 320/360/375/390/414/430 px → 0 Probleme
 - Login-Seite (Passwortschutz) bei 320/390 px + Login-Flow → grün
 
 ---
