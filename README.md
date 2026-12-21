@@ -247,15 +247,17 @@ In den Einstellungen der App Ollama aktivieren und URL/Modell konfigurieren.
 
 ## Tests & Verifikation
 
-**Real auf Proxmox VE 9.1.1 getestet (2026-12-21, ProxSmartHome `10.120.1.11`, Commit `b9dcf40`):**
+**Real auf Proxmox VE 9.1.1 getestet (2026-12-21, ProxSmartHome `10.120.1.11`, v2.0.1 / Commit `40ec28b`):**
 - **Frischer Install** über den veröffentlichten One-Liner (`raw.githubusercontent.com/HatchetMan111/BulletJournal/main/install.sh`, Raw-URL HTTP 200, SHA-256 identisch mit lokal) mit `--non-interactive --pw …` → **Exit 0**
-- CT **119** `bulletjournal` @ `10.120.1.232:8000`, Template `debian-13-standard_13.6-1_amd64.tar.zst`, Storage `local` (Thin-Pool `local-lvm` hatte nicht genug Reserve → Regel griff korrekt), 2 vCPU / 2048 MB / 4 GB Disk
+- CT **119** `bulletjournal` @ `10.120.1.232:8000`, Template `debian-13-standard_13.6-1_amd64.tar.zst`, 2 vCPU / 2048 MB / 4 GB Disk
 - `pct config 119`: `hostname: bulletjournal`, `unprivileged: 1`, `onboot: 1`, `features: nesting=1,keyctl=1`, `net0` mit `firewall=1`
-- systemd: `bulletjournal.service` **active**, `User=bulletjournal` (nicht root), Datenordner `750`, `app.password` `600 bulletjournal:bulletjournal`; Prozess läuft als `bulletjournal` (UID 999)
-- HTTP: `GET /` = `302 → /login` (Login-Seite enthält „Anmelden“), `GET /api/health` = `200` (`auth:true`), `GET /api/daily/…` ohne Login = `401`, `/sw.js` = `200`, `/manifest.json` = `200`, `/icon-192.png` = `200`, `/api/export` = `200`
+- systemd: `bulletjournal.service` **active**, `User=bulletjournal` (nicht root), Datenordner `750`, `app.password` `600 bulletjournal:bulletjournal`
+- HTTP: `GET /` = `302 → /login` (Login-Seite enthält „Anmelden“), `GET /api/health` = `200` (`auth:true`, v2.0.1), `GET /api/daily/…` ohne Login = `401`, `/sw.js` = `200`, `/manifest.json` = `200`, `/icon-192.png` = `200`, `/api/export` = `200`, **`/assets/index-*.js` ohne Login = `200`** (seit v2.0.1 öffentlich, kein 302/Redirect-Cache mehr), Service-Worker-Cache `bj-shell-v3`
 - **Reboot-Test** (`pct reboot 119`): Service sofort wieder `active`, IP unverändert `10.120.1.232`, `/` = `302`, `/api/health` = `200`, SQLite-Daten (Tageseintrag, Ziel, Check) erhalten
-- **Update-Test** (derselbe veröffentlichte One-Liner mit `--update --id 119`, ohne `--pw`): **Exit 0**, „Bestehender Passwortschutz bleibt erhalten“, Passwortdatei + alle Daten erhalten (Tageseintrag, Ziel, Check), Service `active`, HTTP wieder grün
-- **UI-Mobile-Check** (Playwright gegen `http://10.120.1.232:8000`): alle 11 Seiten + Tages-Modal bei 320/360/375/390/414/430 px → **0 Probleme** (kein horizontales Scrollen, keine Überläufer, alle Eingaben ≥ 16 px, `overflow-x: clip` + `overscroll-behavior-x: none`), keine Konsolenfehler; Desktop-Smoke (Login, Speichern, Hash-Routing) grün
+- **Update-Test** (derselbe veröffentlichte One-Liner mit `--update --id 119`, ohne `--pw`): **Exit 0**, „Bestehender Passwortschutz bleibt erhalten“, Passwortdatei + alle Daten erhalten (Tageseintrag, Ziel, Check), Service `active`, HTTP wieder grün, v2.0.1 ausgerollt
+- **`--status`-Test** (veröffentlichter One-Liner `-- --status --id 119`): **Exit 0**; zeigt CT 119 `running`, Service `active`, IP `10.120.1.232`, HTTP `200` und `http://10.120.1.232:8000`
+- **Frischer interaktiver Install genau wie beschrieben** (veröffentlichter One-Liner ohne Flags, alle Abfragen mit Enter = Defaults): **Exit 0**; Storage-Fallback wählte `local-lvm` (38,6 GB frei, nach 4 GB Disk blieben 34,6 GB → 25-%-Reserve nicht erreichbar, aber ≥ 5 GB frei, mit Warnung); CT 123 `bulletjournal` @ `10.120.1.136:8000`, `unprivileged: 1`, `onboot: 1`, `rootfs: local-lvm:vm-123-disk-0,size=4G`; kein App-Passwort → `/` = `200`, `/api/health` = `200` (`auth:false`, v2.0.1), Assets `200`, Playwright öffnet „Heute“ ohne Konsolenfehler; Disk-Auslastung nach Build **1,7 GB / 4 GB** (apt/pip/npm-Caches geleert); Test-CT 123 nach belegtem Nachweis entfernt
+- **UI-Mobile-Check** (Playwright gegen den Live-CT): alle 11 Seiten + Tages-Modal bei 320/360/375/390/414/430 px → **0 Probleme** (kein horizontales Scrollen, keine Überläufer, alle Eingaben ≥ 16 px, `overflow-x: clip` + `overscroll-behavior-x: none`), keine Konsolenfehler; Desktop-Smoke (Login, Speichern, Hash-Routing) grün
 
 Lokal geprüft (2026-12-21):
 - `bash -n install.sh` und `shellcheck -S warning install.sh` → sauber
@@ -264,6 +266,7 @@ Lokal geprüft (2026-12-21):
 - Playwright-Desktop-Flow (Speichern, Hash-Routing, Ziel/Projekt/Journal/Matrix/Vision anlegen, Top-3-Übernahme, Modal/Escape, Trends/Auswertung) → grün
 - Playwright-Mobile-Check über alle 11 Seiten + Modal + Mehr-Sheet bei 320/360/375/390/414/430 px → 0 Probleme
 - Login-Seite (Passwortschutz) bei 320/390 px + Login-Flow → grün
+- Auth-Assets-Test: mit Passwortschutz `/` = 302, `/assets/*` = 200, `/api/*` = 401; Service Worker cached nur echte JS/CSS/Bilder (v3)
 
 ---
 
