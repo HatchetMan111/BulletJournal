@@ -99,18 +99,20 @@ Vorher ggf. Backup über `/api/export` oder `/opt/bulletjournal/data/bulletjourn
 ### Auswertung & Trends
 - **Auswertung** mit KPI-Karten (Trend vs. Vorperiode), Balkendiagramm nach Tag/Monat/Jahr (letzte 30 Tage / 12 Monate, horizontal scrollbar), sortierbarer Tabelle, Zieltreue der letzten 4 Wochen
 - **Trends**: Liniendiagramm (30/90/180/365 Tage) für Stimmung, Rating, Produktivität, Energie, Stress, Schlaf, Wasser + 30-Tage-Basislinie + Gewohnheiten
+- **Rückblick (Monat & Jahr)**: Kalender mit **✓ pro Check-Tag** (mind. 1 Daily-Check erledigt, Farbe = Anteil erledigter Checks inkl. eigener Punkte), Monats-/Jahres-Navigation, Jahres-Ansicht mit 12 Mini-Kalendern, **bester & aktueller Streak**, „Was du geschafft hast“-Summen (Laufen, Kraft, Lesen, Checks, Journal) und Highlights im Zeitraum; Tag antippen öffnet direkt den Tages-Editor
 
 ### Journal
 - Schnelleinträge mit Tag und Kategorie (Notiz, Idee, Erkenntnis, Dankbarkeit), Löschen einzelner Einträge
 
-### Lokale KI (Ollama, optional)
-- **Tagesbriefing** direkt auf der Heute-Seite erzeugen
-- Modell-Auswahl aus den tatsächlich geladenen Ollama-Modellen + Modell-Test
+### KI-Briefing (Ollama lokal oder OpenRouter)
+- **Tagesbriefing** direkt auf der Heute-Seite erzeugen – Anbieter umschaltbar: **Ollama** (lokal, keine Cloud) oder **OpenRouter** (API-Key)
+- **OpenRouter**: API-Key wird nur lokal in SQLite gespeichert, in der UI maskiert (`…1234`) und nie im JSON-Export ausgegeben; Modellname frei eingebbar (z. B. `openai/gpt-4o-mini`, `anthropic/claude-3.5-haiku`, `google/gemini-2.0-flash-001`) mit Modellliste von OpenRouter, Modell-Test mit klaren Fehlermeldungen (401 Key ungültig, 402 Guthaben, 404 Modell, 429 Rate-Limit)
+- **Ollama**: Modell-Auswahl aus den tatsächlich geladenen Modellen + Modell-Test
 - Sensible Daten (z. B. Trading-Notizen) optional ausschließen
 - Formuliert **Hypothesen statt Diagnosen**
 
 ### Daten, PWA & Mobil
-- **JSON-Export** aller Tabellen (Tagesdaten, Ziele, Projekte, Visionen, Journal, Matrix, Checks, Fortschritt, Einstellungen)
+- **JSON-Export** aller Tabellen (Tagesdaten, Ziele, Projekte, Visionen, Journal, Matrix, Checks, Fortschritt, Einstellungen – **ohne API-Keys**)
 - **PWA** mit Manifest, Icons und Service Worker (Offline-Shell für Assets; API immer live)
 - **Hash-Routing** (`#goals`, `#analytics` …): Reload und Browser-Zurück bleiben auf der Seite
 - Mobile-optimiert: kein horizontales Scrollen (320–430 px getestet), 16-px-Eingaben gegen iOS-Zoom, Bottom-Navigation mit Safe-Area, „Mehr“-Sheet, Touch-Ziele ≥ 40 px
@@ -189,11 +191,12 @@ In den Einstellungen der App Ollama aktivieren und URL/Modell konfigurieren.
 | `GET/POST` | `/api/trackers` | Tracker verwalten |
 | `GET/POST` | `/api/journal` | Journal-Einträge |
 | `DELETE` | `/api/journal/{id}` | Journal-Eintrag löschen |
-| `GET` | `/api/export` | Alle Daten als JSON exportieren |
-| `GET/PUT` | `/api/ollama/settings` | Ollama-Einstellungen |
-| `GET` | `/api/ollama/models` | Geladene Ollama-Modelle (unerreichbar → leere Liste, `reachable: false`) |
-| `POST` | `/api/ollama/check-model` | Modell-Test |
-| `POST` | `/api/ollama/briefing/{day}` | KI-Tagesbriefing |
+| `GET` | `/api/export` | Alle Daten als JSON exportieren (API-Keys redigiert) |
+| `GET` | `/api/review?start=YYYY-MM-DD&end=YYYY-MM-DD` | Monats-/Jahres-Rückblick: Check-Tage pro Tag, Summen, Streaks, Highlights (max. 400 Tage) |
+| `GET/PUT` | `/api/ollama/settings` | KI-Einstellungen: `provider` (`ollama`/`openrouter`), Ollama-URL/Modell, `openrouter_model`, API-Key (write-only, GET liefert nur `openrouter_key_set`/`_hint`), `clear_openrouter_key` |
+| `GET` | `/api/ollama/models?provider=ollama\|openrouter` | Modelle des Anbieters (unerreichbar → leere Liste, `reachable: false`) |
+| `POST` | `/api/ollama/check-model` | Modell-Test (nutzt den aktiven Anbieter) |
+| `POST` | `/api/ollama/briefing/{day}` | KI-Tagesbriefing (Ollama lokal oder OpenRouter, je nach `provider`) |
 
 ---
 
@@ -215,7 +218,8 @@ In den Einstellungen der App Ollama aktivieren und URL/Modell konfigurieren.
 - Optionaler Passwortschutz (`BULLETJOURNAL_PASSWORD` oder `/opt/bulletjournal/data/app.password`, 600, Besitzer = Dienstuser)
 - HMAC-signierte Session-Cookies (`HttpOnly`, `SameSite=Lax`)
 - Dienst läuft als eigener Systembenutzer `bulletjournal` (nicht root), systemd-Härtung (`NoNewPrivileges`, `ProtectSystem=full`, `ProtectHome`, `PrivateTmp`)
-- Keine Cloud-Abhängigkeiten, keine externen Schriftarten/CDNs
+- Standardmäßig keine Cloud-Abhängigkeiten, keine externen Schriftarten/CDNs
+- **OpenRouter (optional):** Der API-Key liegt nur lokal in der SQLite-Datenbank (`settings`), wird nie über die API im Klartext zurückgegeben, nie im JSON-Export ausgegeben und nur an `openrouter.ai` (bzw. `OPENROUTER_BASE_URL`) gesendet, wenn du ein Briefing/Modell-Test auslöst. Für den OpenRouter-Betrieb werden die geladenen Tagesdaten (ohne sensible Felder, solange „Sensible Daten“ aus ist) an OpenRouter übermittelt.
 
 ---
 

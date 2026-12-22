@@ -1,8 +1,8 @@
 import React, {useEffect, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
-  Activity, ArrowRight, BookOpen, Brain, Calendar, Check, ChevronDown, ChevronLeft, ChevronRight,
-  CirclePlus, Columns3, Compass, Dumbbell, Droplets, Home, LayoutGrid, ListTodo, LogOut, Moon,
+  Activity, ArrowRight, BookOpen, Brain, Calendar, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
+  CirclePlus, Columns3, Compass, Dumbbell, Droplets, Flame, Home, LayoutGrid, ListTodo, LogOut, Moon,
   MoreHorizontal, RefreshCw, Save, Sparkles, Target, Trash2, TrendingUp, Wallet, X
 } from 'lucide-react';
 import './styles.css';
@@ -23,10 +23,10 @@ function clampPct(v) { const n = num(v); return n == null ? 0 : Math.max(0, Math
 
 const moods = ['😞', '😕', '😐', '🙂', '😄', '🤩'];
 const nav = [
-  ['today', 'Heute', Home], ['overview', 'Übersicht', Calendar], ['journal', 'Journal', BookOpen],
-  ['goals', 'Ziele', Target], ['projects', 'Projekte', ListTodo], ['board', 'Board', Columns3],
-  ['matrix', 'Matrix', LayoutGrid], ['vision', 'Vision', Compass], ['analytics', 'Auswertung', Activity],
-  ['insights', 'Trends', TrendingUp], ['settings', 'Einstellungen', Sparkles]
+  ['today', 'Heute', Home], ['overview', 'Übersicht', Calendar], ['review', 'Rückblick', CalendarDays],
+  ['journal', 'Journal', BookOpen], ['goals', 'Ziele', Target], ['projects', 'Projekte', ListTodo],
+  ['board', 'Board', Columns3], ['matrix', 'Matrix', LayoutGrid], ['vision', 'Vision', Compass],
+  ['analytics', 'Auswertung', Activity], ['insights', 'Trends', TrendingUp], ['settings', 'Einstellungen', Sparkles]
 ];
 const PAGE_IDS = new Set(nav.map(n => n[0]));
 const HORIZON_LABELS = {'1y': '1 Jahr', '5y': '5 Jahre', '10y': '10 Jahre'};
@@ -110,6 +110,7 @@ function App() {
   const [editorDay, setEditorDay] = useState(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [authOn, setAuthOn] = useState(false);
+  const [dataVersion, setDataVersion] = useState(0);
 
   const setPage = (id) => {
     if (!PAGE_IDS.has(id)) return;
@@ -187,7 +188,7 @@ function App() {
 
   const openEditor = (day) => setEditorDay(day);
   const closeEditor = () => setEditorDay(null);
-  const onEditorSaved = () => { closeEditor(); toast('Tag gespeichert'); loadDashboard(); };
+  const onEditorSaved = () => { closeEditor(); toast('Tag gespeichert'); loadDashboard(); setDataVersion(v => v + 1); };
 
   return <div className="app">
     <aside className="sidebar">
@@ -213,6 +214,7 @@ function App() {
         yesterdayEntry={yesterdayEntry} checksYesterday={checksYesterday} onToggleTop3={toggleTop3Done} recent={recent}
         loading={loadingDashboard} onOpenEditor={openEditor}/>}
       {page === 'overview' && <Overview/>}
+      {page === 'review' && <Review onOpenEditor={openEditor} refreshKey={dataVersion}/>}
       {page === 'journal' && <Journal/>}
       {page === 'goals' && <Goals/>}
       {page === 'projects' && <Projects/>}
@@ -244,19 +246,19 @@ function App() {
 }
 
 function pageTitle(page) {
-  return ({today: 'Heute', overview: 'Übersicht', journal: 'Journal', goals: 'Ziele', projects: 'Projekte', board: 'Board', matrix: 'Eisenhower-Matrix', vision: 'Vision', analytics: 'Auswertung', insights: 'Trends', settings: 'Einstellungen'})[page];
+  return ({today: 'Heute', overview: 'Übersicht', review: 'Rückblick', journal: 'Journal', goals: 'Ziele', projects: 'Projekte', board: 'Board', matrix: 'Eisenhower-Matrix', vision: 'Vision', analytics: 'Auswertung', insights: 'Trends', settings: 'Einstellungen'})[page];
 }
 
 // =========================================================================
 // Today dashboard
 // =========================================================================
 function BriefingCard({day}) {
-  const [enabled, setEnabled] = useState(null);
+  const [ai, setAi] = useState({enabled: null, provider: 'ollama'});
   const [busy, setBusy] = useState(false);
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   useEffect(() => {
-    api('/ollama/settings').then(s => setEnabled(!!s.enabled)).catch(() => setEnabled(false));
+    api('/ollama/settings').then(s => setAi({enabled: !!s.enabled, provider: s.provider || 'ollama'})).catch(() => setAi({enabled: false, provider: 'ollama'}));
   }, [day]);
   const run = async () => {
     setBusy(true); setError(''); setText('');
@@ -270,14 +272,15 @@ function BriefingCard({day}) {
       setError(msg);
     } finally { setBusy(false); }
   };
+  const providerLabel = ai.provider === 'openrouter' ? 'OpenRouter' : 'Ollama (lokal)';
   return <Card className="briefing-card">
     <div className="card-head"><h3>KI-Briefing</h3><Sparkles size={18}/></div>
-    {enabled === false
-      ? <><p className="muted">Optionales lokales Ollama ist deaktiviert. Aktiviere es in den Einstellungen, um ein Tagesbriefing zu erzeugen.</p>
-          <button type="button" className="secondary" onClick={() => { window.location.hash = '#settings'; }}>Ollama einrichten</button></>
+    {ai.enabled === false
+      ? <><p className="muted">KI-Briefing ist deaktiviert. Aktiviere <b>Ollama</b> (lokal) oder <b>OpenRouter</b> (API-Key) in den Einstellungen.</p>
+          <button type="button" className="secondary" onClick={() => { window.location.hash = '#settings'; }}>KI einrichten</button></>
       : <>
-          <p className="muted">Lokale KI erzeugt ein Briefing aus deinen heutigen Daten – Muster statt Diagnosen.</p>
-          <button type="button" className="primary" onClick={run} disabled={busy || enabled === null}>
+          <p className="muted">{ai.provider === 'openrouter' ? 'OpenRouter' : 'Lokale KI'} erzeugt ein Briefing aus deinen heutigen Daten – Muster statt Diagnosen. <span className="pill">{providerLabel}</span></p>
+          <button type="button" className="primary" onClick={run} disabled={busy || ai.enabled === null}>
             <Sparkles size={16}/>{busy ? 'Erzeugt …' : 'Briefing erzeugen'}
           </button>
           {error && <p className="warnline">{error}</p>}
@@ -1342,59 +1345,137 @@ function Insights() {
 }
 
 function Settings({authOn}) {
-  const [s, setS] = useState({enabled: false, url: 'http://127.0.0.1:11434', model: 'llama3.2:3b', include_sensitive: false});
+  const [s, setS] = useState({
+    enabled: false, provider: 'ollama', url: 'http://127.0.0.1:11434', model: 'llama3.2:3b',
+    include_sensitive: false, openrouter_model: 'openai/gpt-4o-mini', openrouter_key_set: false, openrouter_key_hint: '',
+  });
+  const [orKey, setOrKey] = useState('');
+  const [clearKey, setClearKey] = useState(false);
   const [result, setResult] = useState('');
   const [models, setModels] = useState(undefined); // undefined = noch nicht geladen
   const [busy, setBusy] = useState(false);
   const [test, setTest] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
-  useEffect(() => { api('/ollama/settings').then(setS); loadModels(); }, []);
-  const loadModels = () => {
+
+  const loadModels = (prov = s.provider) => {
     setBusy(true);
-    api('/ollama/models').then(d => setModels(d.models)).catch(() => setModels([])).finally(() => setBusy(false));
+    api('/ollama/models?provider=' + encodeURIComponent(prov))
+      .then(d => setModels(d.models || []))
+      .catch(() => setModels([]))
+      .finally(() => setBusy(false));
   };
+  useEffect(() => {
+    api('/ollama/settings').then(d => { setS(d); loadModels(d.provider); }).catch(() => {});
+  }, []);
+
+  const switchProvider = (p) => {
+    if (s.provider === p) return;
+    setS(x => ({...x, provider: p}));
+    setModels(undefined);
+    setTest('');
+    loadModels(p);
+  };
+
+  const buildPayload = () => {
+    const payload = {
+      enabled: s.enabled, provider: s.provider, url: s.url, model: s.model, include_sensitive: s.include_sensitive,
+      openrouter_model: s.openrouter_model,
+    };
+    if (clearKey) payload.clear_openrouter_key = true;
+    else if (orKey.trim()) payload.openrouter_api_key = orKey.trim();
+    return payload;
+  };
+
+  const persist = async () => {
+    const saved = await api('/ollama/settings', {method: 'PUT', body: JSON.stringify(buildPayload())});
+    setS(saved);
+    setOrKey('');
+    setClearKey(false);
+    setResult('Einstellungen gespeichert');
+    return saved;
+  };
+
   const save = async () => {
-    if (!s.model.trim()) { toast('Bitte ein Modell auswählen oder eintragen.', 'err'); return; }
+    if (s.provider === 'ollama' && !s.model.trim()) { toast('Bitte ein Ollama-Modell auswählen oder eintragen.', 'err'); return; }
+    if (s.provider === 'openrouter' && !s.openrouter_model.trim()) { toast('Bitte ein OpenRouter-Modell eintragen.', 'err'); return; }
     setSavingSettings(true);
     try {
-      const saved = await api('/ollama/settings', {method: 'PUT', body: JSON.stringify(s)});
-      setS(saved);
-      setResult('Einstellungen gespeichert');
-      toast('Ollama-Einstellungen gespeichert');
-      loadModels();
+      await persist();
+      toast('KI-Einstellungen gespeichert');
+      loadModels(s.provider);
     } catch (e) { toast('Speichern fehlgeschlagen: ' + e.message, 'err'); }
     finally { setSavingSettings(false); }
   };
+
   const testModel = async () => {
-    setTest('Teste "' + s.model + '" …');
+    const model = s.provider === 'openrouter' ? s.openrouter_model.trim() : s.model.trim();
+    setTest('Teste "' + model + '" …');
     try {
-      const r = await api('/ollama/check-model', {method: 'POST', body: JSON.stringify({model: s.model})});
-      if (r.ok) setTest('✓ Modell "' + r.model + '" antwortet.');
+      if (s.provider === 'openrouter' && (orKey.trim() || clearKey)) {
+        try { await persist(); } catch (e) { setTest('✗ Speichern fehlgeschlagen: ' + e.message); return; }
+      }
+      const r = await api('/ollama/check-model', {method: 'POST', body: JSON.stringify({model})});
+      if (r.ok) setTest('✓ ' + (r.provider === 'openrouter' ? 'OpenRouter' : 'Ollama') + ' · Modell "' + r.model + '" antwortet.');
       else {
-        const hint = (r.status === 404 || r.status === 410) ? ' → Modell ist veraltet oder nicht geladen, bitte ein anderes wählen.' : '';
+        let hint = '';
+        if (r.provider === 'openrouter') {
+          if (r.status === 401) hint = ' → API-Key ungültig oder widerrufen.';
+          else if (r.status === 402) hint = ' → OpenRouter-Guthaben aufgebraucht.';
+          else if (r.status === 404) hint = ' → Modell nicht gefunden – Schreibweise (z.B. openai/gpt-4o-mini) prüfen.';
+          else if (r.status === 429) hint = ' → Rate-Limit erreicht, kurz warten.';
+        } else if (r.status === 404 || r.status === 410) {
+          hint = ' → Modell ist veraltet oder nicht geladen, bitte ein anderes wählen.';
+        }
         setTest('✗ Nicht nutzbar' + (r.status ? ' (HTTP ' + r.status + ')' : '') + ': ' + (r.detail || 'unbekannt') + hint);
       }
-    } catch (e) { setTest('✗ Ollama nicht erreichbar: ' + e.message); }
+    } catch (e) { setTest('✗ Verbindung fehlgeschlagen: ' + e.message); }
   };
+
+  const isOR = s.provider === 'openrouter';
   return <div className="single settings-single">
-    <Card><div className="card-head"><h3>Lokale KI · Ollama</h3><Sparkles/></div>
-      <Toggle label="Ollama aktivieren" value={s.enabled} onChange={v => setS({...s, enabled: v})}/>
-      <div className="settings-fields">
-        <Field label="Ollama-URL"><input value={s.url} onChange={e => setS({...s, url: e.target.value})} placeholder="http://127.0.0.1:11434"/></Field>
-        <Field label="Modell">
-          {models && models.length > 0
-            ? <select value={models.includes(s.model) ? s.model : ''} onChange={e => e.target.value && setS({...s, model: e.target.value})}>
-                {!models.includes(s.model) && <option value="">{s.model ? s.model + ' (nicht geladen)' : 'Modell wählen …'}</option>}
-                {models.map(m => <option key={m} value={m}>{m}</option>)}
-              </select>
-            : <input value={s.model} onChange={e => setS({...s, model: e.target.value})} placeholder="Modellname, z.B. llama3.2:3b"/>}
-        </Field>
+    <Card><div className="card-head"><h3>KI-Briefing · Anbieter</h3><Sparkles/></div>
+      <Toggle label="KI-Briefing aktivieren" value={s.enabled} onChange={v => setS({...s, enabled: v})}/>
+      <div className="seg provider-seg" role="group" aria-label="KI-Anbieter">
+        <button type="button" className={!isOR ? 'on' : ''} onClick={() => switchProvider('ollama')}>Ollama (lokal)</button>
+        <button type="button" className={isOR ? 'on' : ''} onClick={() => switchProvider('openrouter')}>OpenRouter (API-Key)</button>
       </div>
-      <div className="button-row">
-        <button type="button" className="secondary" onClick={loadModels} disabled={busy}><RefreshCw size={15}/>{busy ? 'Lade …' : 'Modelle laden'}</button>
-      </div>
-      {models && models.length === 0 && <p className="warnline">Ollama nicht erreichbar oder keine Modelle geladen. URL prüfen, dann im Container: <code>ollama pull llama3.2:3b</code></p>}
-      {models && models.length > 0 && !models.includes(s.model) && <p className="warnline">Aktuell gewähltes Modell „{s.model}" ist auf dem Ollama-Server nicht geladen – bitte oben wählen.</p>}
+      {!isOR ? <>
+        <div className="settings-fields">
+          <Field label="Ollama-URL"><input value={s.url} onChange={e => setS({...s, url: e.target.value})} placeholder="http://127.0.0.1:11434"/></Field>
+          <Field label="Ollama-Modell">
+            {models && models.length > 0
+              ? <select value={models.includes(s.model) ? s.model : ''} onChange={e => e.target.value && setS({...s, model: e.target.value})}>
+                  {!models.includes(s.model) && <option value="">{s.model ? s.model + ' (nicht geladen)' : 'Modell wählen …'}</option>}
+                  {models.map(m => <option key={m} value={m}>{m}</option>)}
+                </select>
+              : <input value={s.model} onChange={e => setS({...s, model: e.target.value})} placeholder="Modellname, z.B. llama3.2:3b"/>}
+          </Field>
+        </div>
+        <div className="button-row">
+          <button type="button" className="secondary" onClick={() => loadModels('ollama')} disabled={busy}><RefreshCw size={15}/>{busy ? 'Lade …' : 'Modelle laden'}</button>
+        </div>
+        {models && models.length === 0 && <p className="warnline">Ollama nicht erreichbar oder keine Modelle geladen. URL prüfen, dann im Container: <code>ollama pull llama3.2:3b</code></p>}
+        {models && models.length > 0 && !models.includes(s.model) && <p className="warnline">Aktuell gewähltes Modell „{s.model}" ist auf dem Ollama-Server nicht geladen – bitte oben wählen.</p>}
+      </> : <>
+        <div className="settings-fields">
+          <Field label="OpenRouter API-Key">
+            <input type="password" value={orKey} autoComplete="off" spellCheck={false}
+              onChange={e => { setOrKey(e.target.value); setClearKey(false); }}
+              placeholder={clearKey ? 'Key wird beim Speichern entfernt' : (s.openrouter_key_set ? 'gespeichert (' + s.openrouter_key_hint + ') – leer lassen zum Behalten' : 'sk-or-v1-…')}/>
+          </Field>
+          <Field label="OpenRouter-Modell">
+            <input list="or-model-list" value={s.openrouter_model} onChange={e => setS({...s, openrouter_model: e.target.value})} placeholder="z.B. openai/gpt-4o-mini" spellCheck={false}/>
+          </Field>
+        </div>
+        {models && models.length > 0 && <datalist id="or-model-list">{models.map(m => <option key={m} value={m}/>)}</datalist>}
+        <div className="button-row">
+          <button type="button" className="secondary" onClick={() => loadModels('openrouter')} disabled={busy}><RefreshCw size={15}/>{busy ? 'Lade …' : 'OpenRouter-Modelle laden'}</button>
+          {s.openrouter_key_set && !clearKey && <button type="button" className="secondary" onClick={() => { setClearKey(true); setOrKey(''); }}>Key löschen</button>}
+        </div>
+        {models && models.length === 0 && <p className="warnline">OpenRouter-Modellliste konnte nicht geladen werden (Internet/URL prüfen) – du kannst den Modellnamen trotzdem manuell eintragen.</p>}
+        <p className="muted small">Der API-Key wird nur lokal in deiner SQLite-Datenbank gespeichert und ausschließlich für Anfragen an <code>openrouter.ai</code> verwendet. In der Oberfläche und im JSON-Export wird er nie angezeigt. Modelle: z.B. <code>openai/gpt-4o-mini</code>, <code>anthropic/claude-3.5-haiku</code>, <code>google/gemini-2.0-flash-001</code>.</p>
+        {clearKey && <p className="warnline">Der gespeicherte OpenRouter-Key wird beim nächsten Speichern entfernt.</p>}
+      </>}
       <Toggle label="Sensible Daten (z.B. Trading-Notizen) an KI senden" value={s.include_sensitive} onChange={v => setS({...s, include_sensitive: v})}/>
       <div className="button-row">
         <button type="button" className="primary" onClick={save} disabled={savingSettings}>{savingSettings ? 'Speichert …' : 'Einstellungen speichern'}</button>
@@ -1405,8 +1486,184 @@ function Settings({authOn}) {
       <p className="muted small">Ein Tagesbriefing erzeugst du direkt auf der Heute-Seite.</p>
     </Card>
     <Card><div className="card-head"><h3>Eigene Check-Punkte</h3><Check/></div><CheckManager/></Card>
-    <Card><div className="card-head"><h3>Daten</h3><Wallet/></div><p className="muted">Deine Daten bleiben lokal. Exportiere regelmäßig ein Backup (JSON mit allen Einträgen, Zielen, Projekten, Journal, Matrix und Checks).</p><a className="primary linkbtn" href={API + '/export'}>JSON-Export herunterladen</a></Card>
+    <Card><div className="card-head"><h3>Daten</h3><Wallet/></div><p className="muted">Deine Daten bleiben lokal. Exportiere regelmäßig ein Backup (JSON mit allen Einträgen, Zielen, Projekten, Journal, Matrix und Checks – ohne API-Keys).</p><a className="primary linkbtn" href={API + '/export'}>JSON-Export herunterladen</a></Card>
     {authOn && <Card><div className="card-head"><h3>Zugang</h3><LogOut size={18}/></div><p className="muted">Der Passwortschutz ist aktiv. Beende deine Sitzung auf diesem Gerät.</p><a className="secondary linkbtn" href="/logout">Abmelden</a></Card>}
+  </div>;
+}
+
+// =========================================================================
+// Rückblick: Monats-/Jahreskalender mit Check-Tagen, Streaks & Highlights
+// =========================================================================
+const MONTH_NAMES = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+const WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+
+function Review({onOpenEditor, refreshKey}) {
+  const now = new Date();
+  const [view, setView] = useState('month');
+  const [year, setYear] = useState(now.getFullYear());
+  const [month, setMonth] = useState(now.getMonth());
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const pad2 = n => String(n).padStart(2, '0');
+  const isoOf = (y, m, d) => y + '-' + pad2(m + 1) + '-' + pad2(d);
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const start = view === 'month' ? isoOf(year, month, 1) : year + '-01-01';
+  const end = view === 'month' ? isoOf(year, month, daysInMonth) : year + '-12-31';
+
+  useEffect(() => {
+    setLoading(true); setError('');
+    api('/review?start=' + start + '&end=' + end)
+      .then(d => setData(d))
+      .catch(e => { setError(e.message); setData(null); })
+      .finally(() => setLoading(false));
+  }, [start, end, refreshKey, reloadTick]);
+
+  const canNext = view === 'month'
+    ? (year < now.getFullYear() || (year === now.getFullYear() && month < now.getMonth()))
+    : year < now.getFullYear();
+  const shift = dir => {
+    if (view === 'month') {
+      let m = month + dir, y = year;
+      if (m < 0) { m = 11; y -= 1; }
+      if (m > 11) { m = 0; y += 1; }
+      if (dir > 0 && !canNext) return;
+      setYear(y); setMonth(m);
+    } else {
+      const y = year + dir;
+      if (dir > 0 && y > now.getFullYear()) return;
+      setYear(y);
+    }
+  };
+
+  const byDay = Object.fromEntries((data?.days || []).map(d => [d.day, d]));
+  const totals = data?.totals;
+  const streaks = data?.streaks;
+  const checkDays = (data?.days || []).filter(d => d.checks_done > 0).length;
+  const daysUntilToday = (data?.days || []).filter(d => d.day <= today).length;
+  const periodLabel = view === 'month' ? MONTH_NAMES[month] + ' ' + year : String(year);
+
+  const dayStyle = item => {
+    if (!item || item.checks_done <= 0) return undefined;
+    const ratio = item.checks_total ? item.checks_done / item.checks_total : 0;
+    return {background: 'rgba(21,128,61,' + (0.10 + Math.min(1, ratio) * 0.34).toFixed(2) + ')', borderColor: ratio >= 0.5 ? '#7fb07f' : '#cfe3cf'};
+  };
+
+  const monthGrid = () => {
+    const offset = (new Date(year, month, 1).getDay() + 6) % 7;
+    const cells = [...Array(offset).fill(null), ...Array.from({length: daysInMonth}, (_, i) => i + 1)];
+    return <Card>
+      <div className="cal-grid">
+        {WEEKDAYS.map(w => <div key={w} className="cal-wd">{w}</div>)}
+        {cells.map((d, idx) => {
+          if (d == null) return <div key={'empty' + idx} className="cal-cell empty" aria-hidden="true"/>;
+          const iso = isoOf(year, month, d);
+          const item = byDay[iso];
+          const future = iso > today;
+          const done = !!(item && item.checks_done > 0);
+          const title = formatDate(iso) + ' · ' + (!item || !item.has_entry ? 'kein Eintrag' : (done ? item.checks_done + '/' + item.checks_total + ' Checks erledigt' : 'Eintrag ohne Check'));
+          return <button key={iso} type="button" disabled={future} onClick={() => onOpenEditor(iso)}
+            className={'cal-cell' + (done ? ' done' : '') + (iso === today ? ' is-today' : '') + (future ? ' future' : '') + (item?.has_entry ? ' has-entry' : '')}
+            style={dayStyle(item)} title={title} aria-label={title}>
+            <span className="cal-num">{d}</span>
+            {done && <span className="cal-check" title="Check-Tag"><Check size={12}/></span>}
+            {item?.mood ? <span className="cal-mood">{moods[item.mood - 1]}</span> : null}
+            {item?.journal_count > 0 && <span className="cal-jdot" title={item.journal_count + ' Journal-Eintrag/Einträge'}/>}
+          </button>;
+        })}
+      </div>
+      <div className="cal-legend">
+        <span><i className="lg-dot"/> ✓ = mind. 1 Daily-Check erledigt (max. {data?.total_checks || 6} Punkte/Tag)</span>
+        <span>Farbe = Anteil erledigter Checks</span>
+        <span>● Journal-Eintrag</span>
+        <span>Tag antippen zum Bearbeiten</span>
+      </div>
+    </Card>;
+  };
+
+  const yearGrid = () => {
+    return <div className="year-grid">
+      {MONTH_NAMES.map((name, m) => {
+        const offset = (new Date(year, m, 1).getDay() + 6) % 7;
+        const dim = new Date(year, m + 1, 0).getDate();
+        const cells = [...Array(offset).fill(null), ...Array.from({length: dim}, (_, i) => i + 1)];
+        const doneCount = cells.filter(d => d != null && (byDay[isoOf(year, m, d)]?.checks_done || 0) > 0).length;
+        return <Card key={m} className="ymonth">
+          <button type="button" className="ymonth-head" title={name + ' als Monatsansicht öffnen'}
+            onClick={() => { setMonth(m); setView('month'); }}>
+            <b>{name}</b><span className="muted small">{doneCount > 0 ? doneCount + ' Check-Tage' : year}</span>
+          </button>
+          <div className="mini-cal">
+            {WEEKDAYS.map(w => <span key={w} className="mini-wd">{w[0]}</span>)}
+            {cells.map((d, idx) => {
+              if (d == null) return <span key={'e' + idx} className="mini-cell empty" aria-hidden="true"/>;
+              const iso = isoOf(year, m, d);
+              const item = byDay[iso];
+              const done = !!(item && item.checks_done > 0);
+              const ratio = item && item.checks_total ? item.checks_done / item.checks_total : 0;
+              const future = iso > today;
+              const title = formatDate(iso) + (item ? ' · ' + item.checks_done + '/' + item.checks_total + ' Checks' : ' · kein Eintrag');
+              return <button key={iso} type="button" disabled={future} title={title} aria-label={title}
+                onClick={() => { setMonth(m); setView('month'); }}
+                className={'mini-cell' + (done ? ' done' : '') + (iso === today ? ' is-today' : '') + (future ? ' future' : '')}
+                style={done ? {background: 'rgba(21,128,61,' + (0.2 + Math.min(1, ratio) * 0.65).toFixed(2) + ')'} : undefined}/>;
+            })}
+          </div>
+        </Card>;
+      })}
+    </div>;
+  };
+
+  return <div className="single review-single">
+    <div className="review-toolbar">
+      <div className="seg" role="group" aria-label="Ansicht">
+        <button type="button" className={view === 'month' ? 'on' : ''} onClick={() => setView('month')}>Monat</button>
+        <button type="button" className={view === 'year' ? 'on' : ''} onClick={() => setView('year')}>Jahr</button>
+      </div>
+      <div className="review-period">
+        <button type="button" className="iconbtn" aria-label="Zurück" onClick={() => shift(-1)}><ChevronLeft size={17}/></button>
+        <b>{periodLabel}</b>
+        <button type="button" className="iconbtn" aria-label="Weiter" disabled={!canNext} onClick={() => shift(1)}><ChevronRight size={17}/></button>
+      </div>
+    </div>
+
+    {loading && !data && <Card><Empty>Rückblick wird geladen …</Empty></Card>}
+    {error && <Card><p className="warnline">Rückblick konnte nicht geladen werden: {error}</p>
+      <button type="button" className="secondary" onClick={() => setReloadTick(t => t + 1)}>Erneut versuchen</button></Card>}
+    {data && <>
+      <div className="review-kpis">
+        <div className="review-kpi"><div className="rk-top"><CalendarDays size={15}/> Erfasste Tage</div><div className="rk-val">{totals.entries}<small>von {daysUntilToday}</small></div></div>
+        <div className="review-kpi ok"><div className="rk-top"><Check size={15}/> Tage mit Check ✓</div><div className="rk-val">{checkDays}<small>von {daysUntilToday}</small></div></div>
+        <div className="review-kpi"><div className="rk-top"><TrendingUp size={15}/> Bester Streak</div><div className="rk-val">{streaks.best}<small>Tage</small></div></div>
+        <div className="review-kpi"><div className="rk-top"><Flame size={15}/> Aktueller Streak</div><div className="rk-val">{streaks.current}<small>Tage</small></div></div>
+      </div>
+
+      {view === 'month' ? monthGrid() : yearGrid()}
+
+      <Card>
+        <div className="card-head"><h3>Was du geschafft hast</h3><span className="muted">{periodLabel}</span></div>
+        <div className="metric-grid">
+          <div className="metric"><span>🏃 Laufen</span><b>{totals.running_days} Tage</b></div>
+          <div className="metric"><span>🏋️ Krafttraining</span><b>{totals.strength_days} Tage</b></div>
+          <div className="metric"><span>📖 Lesen</span><b>{totals.reading_days} Tage</b></div>
+          <div className="metric"><span>✅ Checks gesamt</span><b>{totals.checks_done}×</b></div>
+          <div className="metric"><span>✍️ Eigene Checks</span><b>{totals.custom_done}×</b></div>
+          <div className="metric"><span>📓 Journal</span><b>{totals.journal_entries} Einträge</b></div>
+        </div>
+      </Card>
+
+      {data.highlights.length > 0 && <Card>
+        <div className="card-head"><h3>🌟 Highlights</h3><span className="muted">{data.highlights.length}</span></div>
+        <div className="review-highlights">
+          {data.highlights.slice(0, 12).map(h =>
+            <button type="button" key={h.day} className="review-hl" onClick={() => onOpenEditor(h.day)} title="Tag öffnen">
+              <span>{formatShort(h.day)}</span><p>{h.text}</p>
+            </button>)}
+        </div>
+      </Card>}
+    </>}
   </div>;
 }
 

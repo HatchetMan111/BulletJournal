@@ -21,7 +21,7 @@
 set -Eeuo pipefail
 
 # ── App-Konstanten ──────────────────────────────────────────────────────────
-INSTALLER_VERSION="2.0.1"
+INSTALLER_VERSION="2.1.0"
 APP_NAME="BulletJournal Life-OS"
 APP_SLUG="bulletjournal"
 APP_PORT="8000"

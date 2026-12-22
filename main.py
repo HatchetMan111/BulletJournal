@@ -201,7 +201,7 @@ def migrate_schema() -> None:
 
 migrate_schema()
 
-app = FastAPI(title="BulletJournal API", version="2.0.1")
+app = FastAPI(title="BulletJournal API", version="2.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 # ── Optionaler Passwortschutz (BULLETJOURNAL_PASSWORD) ──────────────
@@ -302,6 +302,10 @@ AREA_IDS = {a for a, _ in AREAS}
 HORIZONS = ("1y", "5y", "10y")
 PROJECT_STATUSES = ("planned", "active", "done")
 JOURNAL_CATEGORIES = ("note", "idea", "insight", "gratitude")
+FIXED_CHECKS = ("running", "strength_training", "reading_30min", "self_cooked", "new_person", "new_customer")
+AI_PROVIDERS = ("ollama", "openrouter")
+OPENROUTER_DEFAULT_MODEL = "openai/gpt-4o-mini"
+OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
 
 
 def _clean_title(v: str | None, what: str = "Titel") -> str:
@@ -472,9 +476,13 @@ class MatrixUpdate(BaseModel):
 
 class OllamaSettings(BaseModel):
     enabled: bool = False
+    provider: str = "ollama"
     url: str = "http://127.0.0.1:11434"
     model: str = "llama3.2:3b"
     include_sensitive: bool = False
+    openrouter_model: str = OPENROUTER_DEFAULT_MODEL
+    openrouter_api_key: str | None = None
+    clear_openrouter_key: bool = False
 
 
 def serialize(model: Any) -> dict[str, Any]:
@@ -878,6 +886,120 @@ def insights(days: int = Query(30, ge=7, le=3650)):
             "social_days": sum(bool(r.new_person) for r in rows),
         }
 
+def _fixed_checks_done(entry: DailyEntry | None) -> int:
+    if not entry:
+        return 0
+    return sum(1 for field in FIXED_CHECKS if getattr(entry, field))
+
+
+@app.get("/api/review")
+def review(start: date, end: date):
+    """Monats-/Jahres-Rückblick: pro Tag, ob ein Daily-Check erledigt wurde
+    (Check-Tag), wie viele Punkte (fix + eigene Checks) geschafft wurden,
+    plus Streaks, Summen und Highlights im Zeitraum."""
+    if end < start:
+        raise HTTPException(400, "end muss nach start liegen")
+    if (end - start).days > 400:
+        raise HTTPException(400, "Zeitraum darf maximal 400 Tage umfassen")
+    today_date = date.today()
+    streak_start = today_date - timedelta(days=366)
+
+    with Session(engine) as db:
+        active_ids = {c.id for c in db.scalars(select(CheckItem).where(CheckItem.active == True)).all()}
+        total_checks = len(FIXED_CHECKS) + len(active_ids)
+        entries = {e.day: e for e in db.scalars(
+            select(DailyEntry).where(DailyEntry.day >= start, DailyEntry.day <= end)).all()}
+        done_rows = db.scalars(select(DailyCheckDone).where(
+            DailyCheckDone.day >= start, DailyCheckDone.day <= end, DailyCheckDone.done == True)).all()
+        custom_by_day: dict[date, set[int]] = {}
+        for row in done_rows:
+            if row.check_id in active_ids:
+                custom_by_day.setdefault(row.day, set()).add(row.check_id)
+        journal_days = db.scalars(select(JournalEntry.day).where(
+            JournalEntry.day >= start, JournalEntry.day <= end)).all()
+        journal_by_day: dict[date, int] = {}
+        for d in journal_days:
+            journal_by_day[d] = journal_by_day.get(d, 0) + 1
+
+        # Aktueller Streak: letzte 366 Tage bis heute (unabhängig vom gewählten Zeitraum)
+        s_entries = db.scalars(select(DailyEntry).where(
+            DailyEntry.day >= streak_start, DailyEntry.day <= today_date)).all()
+        s_done = db.scalars(select(DailyCheckDone).where(
+            DailyCheckDone.day >= streak_start, DailyCheckDone.day <= today_date, DailyCheckDone.done == True)).all()
+
+    active_days = {e.day for e in s_entries if _fixed_checks_done(e) > 0}
+    for row in s_done:
+        if row.check_id in active_ids:
+            active_days.add(row.day)
+    if today_date in active_days:
+        cursor = today_date
+    else:
+        cursor = today_date - timedelta(days=1)
+    current_streak = 0
+    while cursor in active_days:
+        current_streak += 1
+        cursor -= timedelta(days=1)
+
+    days: list[dict[str, Any]] = []
+    totals = {
+        "entries": 0, "check_days": 0, "checks_done": 0, "custom_done": 0,
+        "running_days": 0, "strength_days": 0, "reading_days": 0,
+        "journal_entries": sum(journal_by_day.values()),
+    }
+    highlights: list[dict[str, str]] = []
+    day = start
+    while day <= end:
+        entry = entries.get(day)
+        fixed = _fixed_checks_done(entry)
+        custom = len(custom_by_day.get(day, set()))
+        checks_done = fixed + custom
+        highlight = (entry.highlight or "").strip() if entry else ""
+        days.append({
+            "day": day.isoformat(),
+            "has_entry": entry is not None,
+            "mood": entry.mood if entry else None,
+            "checks_done": checks_done,
+            "fixed_done": fixed,
+            "custom_done": custom,
+            "checks_total": total_checks,
+            "journal_count": journal_by_day.get(day, 0),
+            "highlight": highlight,
+        })
+        if entry:
+            totals["entries"] += 1
+            totals["checks_done"] += checks_done
+            totals["running_days"] += int(bool(entry.running))
+            totals["strength_days"] += int(bool(entry.strength_training))
+            totals["reading_days"] += int(bool(entry.reading_30min))
+            totals["custom_done"] += custom
+            if checks_done > 0:
+                totals["check_days"] += 1
+            if highlight:
+                highlights.append({"day": day.isoformat(), "text": highlight})
+        day += timedelta(days=1)
+
+    best_streak = 0
+    run = 0
+    for item in days:
+        if item["checks_done"] > 0:
+            run += 1
+            best_streak = max(best_streak, run)
+        else:
+            run = 0
+    highlights.reverse()
+
+    return {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "today": today_date.isoformat(),
+        "total_checks": total_checks,
+        "days": days,
+        "totals": totals,
+        "streaks": {"best": best_streak, "current": current_streak},
+        "highlights": highlights[:60],
+    }
+
+
 @app.get("/api/export")
 def export_data():
     with Session(engine) as db:
@@ -894,21 +1016,42 @@ def export_data():
             "check_items": [serialize(x) for x in db.scalars(select(CheckItem)).all()],
             "daily_checks_done": [serialize(x) for x in db.scalars(select(DailyCheckDone)).all()],
             "daily_progress": [serialize(x) for x in db.scalars(select(DailyProgress)).all()],
-            "settings": {x.key: x.value for x in db.scalars(select(Settings)).all()},
+            # API-Keys landen nicht im Export (Backups werden oft geteilt/abgelegt).
+            "settings": {x.key: x.value for x in db.scalars(select(Settings)).all() if x.key != "openrouter_api_key"},
         }
     out = DATA_DIR / "bulletjournal-export.json"
     out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return FileResponse(out, media_type="application/json", filename="bulletjournal-export.json")
 
+def _setting(db: Session, key: str, default: str = "") -> str:
+    item = db.get(Settings, key)
+    return item.value if item else default
+
+
+def _ai_secret(key: str) -> str:
+    with Session(engine) as db:
+        return _setting(db, key, "").strip()
+
+
 @app.get("/api/ollama/settings")
 def get_ollama_settings():
+    """Einstellungen fuer KI-Briefing (Ollama lokal oder OpenRouter).
+    API-Key wird niemals im Klartext zurueckgegeben, nur Hinweis + gesetzt-Flag."""
     with Session(engine) as db:
         values = {x.key: x.value for x in db.scalars(select(Settings)).all()}
+    key = values.get("openrouter_api_key", "").strip()
+    provider = values.get("ai_provider", "ollama")
+    if provider not in AI_PROVIDERS:
+        provider = "ollama"
     return {
         "enabled": values.get("ollama_enabled", "false") == "true",
+        "provider": provider,
         "url": values.get("ollama_url", "http://127.0.0.1:11434"),
         "model": values.get("ollama_model", "llama3.2:3b"),
         "include_sensitive": values.get("ollama_include_sensitive", "false") == "true",
+        "openrouter_model": values.get("openrouter_model", OPENROUTER_DEFAULT_MODEL),
+        "openrouter_key_set": bool(key),
+        "openrouter_key_hint": ("…" + key[-4:]) if len(key) >= 4 else ("gesetzt" if key else ""),
     }
 
 @app.put("/api/ollama/settings")
@@ -916,18 +1059,31 @@ def save_ollama_settings(payload: OllamaSettings):
     url = payload.url.strip().rstrip("/")
     if not (url.startswith("http://") or url.startswith("https://")):
         raise HTTPException(400, "Ollama-URL muss mit http:// oder https:// beginnen")
+    provider = payload.provider if payload.provider in AI_PROVIDERS else "ollama"
     with Session(engine) as db:
         values = {
-            "ollama_enabled": str(payload.enabled).lower(), "ollama_url": url,
+            "ollama_enabled": str(payload.enabled).lower(),
+            "ai_provider": provider,
+            "ollama_url": url,
             "ollama_model": payload.model.strip() or "llama3.2:3b",
-            "ollama_include_sensitive": str(payload.include_sensitive).lower()
+            "ollama_include_sensitive": str(payload.include_sensitive).lower(),
+            "openrouter_model": payload.openrouter_model.strip() or OPENROUTER_DEFAULT_MODEL,
         }
         for key, value in values.items():
             item = db.get(Settings, key)
             if not item: db.add(Settings(key=key, value=value))
             else: item.value = value
+        if payload.clear_openrouter_key:
+            item = db.get(Settings, "openrouter_api_key")
+            if item:
+                db.delete(item)
+        elif payload.openrouter_api_key is not None and payload.openrouter_api_key.strip():
+            key_val = payload.openrouter_api_key.strip()
+            item = db.get(Settings, "openrouter_api_key")
+            if not item: db.add(Settings(key="openrouter_api_key", value=key_val))
+            else: item.value = key_val
         db.commit()
-    return {**payload.model_dump(), "url": url, "model": values["ollama_model"]}
+    return get_ollama_settings()
 
 async def build_context(day: date, include_sensitive: bool = False) -> dict[str, Any]:
     with Session(engine) as db:
@@ -951,30 +1107,94 @@ async def build_context(day: date, include_sensitive: bool = False) -> dict[str,
         "custom_checks": [{"name": c.name, "done": c.id in done_ids} for c in checks],
     }
 
+def _openrouter_error_text(response: httpx.Response) -> str:
+    try:
+        data = response.json()
+        err = data.get("error")
+        if isinstance(err, dict) and err.get("message"):
+            return str(err["message"])[:300]
+        if isinstance(err, str):
+            return err[:300]
+    except Exception:
+        pass
+    return (response.text or "keine Details")[:300]
+
+
+def _openrouter_headers(api_key: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://github.com/HatchetMan111/BulletJournal",
+        "X-Title": "BulletJournal Life-OS",
+    }
+
+
+def _openrouter_text(data: dict[str, Any]) -> str:
+    try:
+        message = (data.get("choices") or [{}])[0].get("message") or {}
+        content = message.get("content") or ""
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        return str(content)
+    except Exception:
+        return ""
+
+
 @app.get("/api/ollama/models")
-async def list_ollama_models():
-    """Lists the models actually loaded on the Ollama server so that one
-    can be selected in the UI instead of typing a name blindly.
-    Unerreichbares Ollama ist kein Serverfehler -> 200 mit leerer Liste."""
+async def list_ollama_models(provider: str | None = Query(None)):
+    """Listet Modelle des gewaehlten Anbieters (Ollama lokal / OpenRouter).
+    Unerreichbarer Anbieter ist kein Serverfehler -> 200 mit leerer Liste."""
     settings = get_ollama_settings()
+    active_provider = provider if provider in AI_PROVIDERS else settings["provider"]
+    if active_provider == "openrouter":
+        key = _ai_secret("openrouter_api_key")
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                response = await client.get(f"{OPENROUTER_BASE_URL}/models", headers=headers)
+                response.raise_for_status()
+                data = response.json()
+        except Exception as exc:
+            return {"provider": "openrouter", "url": OPENROUTER_BASE_URL, "models": [], "reachable": False, "detail": str(exc)[:300]}
+        models = sorted(m.get("id", "") for m in data.get("data", []) if isinstance(m, dict) and m.get("id"))
+        return {"provider": "openrouter", "url": OPENROUTER_BASE_URL, "models": models, "reachable": True}
     try:
         async with httpx.AsyncClient(timeout=8) as client:
             response = await client.get(f"{settings['url']}/api/tags")
             response.raise_for_status()
             data = response.json()
     except Exception as exc:
-        return {"url": settings["url"], "models": [], "reachable": False, "detail": str(exc)[:300]}
+        return {"provider": "ollama", "url": settings["url"], "models": [], "reachable": False, "detail": str(exc)[:300]}
     models = sorted(m.get("name", "") for m in data.get("models", []) if m.get("name"))
-    return {"url": settings["url"], "models": models, "reachable": True}
+    return {"provider": "ollama", "url": settings["url"], "models": models, "reachable": True}
 
 class ModelCheckIn(BaseModel):
     model: str | None = None
 
 @app.post("/api/ollama/check-model")
 async def check_ollama_model(payload: ModelCheckIn):
-    """Testet ein Modell mit einer Mini-Anfrage, damit veraltete/nicht
-    geladene Modelle sofort auffallen (z.B. 'was retired ...')."""
+    """Testet ein Modell mit einer Mini-Anfrage beim aktuell gewaehlten Anbieter."""
     settings = get_ollama_settings()
+    if settings["provider"] == "openrouter":
+        model = (payload.model or settings["openrouter_model"]).strip() or OPENROUTER_DEFAULT_MODEL
+        key = _ai_secret("openrouter_api_key")
+        if not key:
+            return {"ok": False, "provider": "openrouter", "model": model,
+                    "detail": "OpenRouter API-Key fehlt – bitte in den Einstellungen hinterlegen."}
+        try:
+            async with httpx.AsyncClient(timeout=60) as client:
+                response = await client.post(
+                    f"{OPENROUTER_BASE_URL}/chat/completions",
+                    headers=_openrouter_headers(key),
+                    json={"model": model, "messages": [{"role": "user", "content": "Antworte nur mit: OK"}], "max_tokens": 8},
+                )
+            if response.status_code != 200:
+                return {"ok": False, "provider": "openrouter", "model": model,
+                        "status": response.status_code, "detail": _openrouter_error_text(response)}
+            return {"ok": True, "provider": "openrouter", "model": model,
+                    "response": _openrouter_text(response.json())[:80]}
+        except Exception as exc:
+            return {"ok": False, "provider": "openrouter", "model": model, "detail": str(exc)[:400]}
     model = (payload.model or settings["model"]).strip()
     try:
         async with httpx.AsyncClient(timeout=60) as client:
@@ -983,18 +1203,43 @@ async def check_ollama_model(payload: ModelCheckIn):
                 json={"model": model, "prompt": "Antworte nur mit: OK", "stream": False, "options": {"num_predict": 8}},
             )
             if response.status_code != 200:
-                return {"ok": False, "model": model, "status": response.status_code, "detail": response.text[:400]}
-            return {"ok": True, "model": model, "response": (response.json().get("response") or "")[:80]}
+                return {"ok": False, "provider": "ollama", "model": model, "status": response.status_code, "detail": response.text[:400]}
+            return {"ok": True, "provider": "ollama", "model": model, "response": (response.json().get("response") or "")[:80]}
     except Exception as exc:
-        return {"ok": False, "model": model, "detail": str(exc)[:400]}
+        return {"ok": False, "provider": "ollama", "model": model, "detail": str(exc)[:400]}
 
 @app.post("/api/ollama/briefing/{day}")
 async def ollama_briefing(day: date):
     settings = get_ollama_settings()
     if not settings["enabled"]:
-        raise HTTPException(400, "Ollama is disabled")
+        raise HTTPException(400, "KI-Briefing ist deaktiviert – bitte in den Einstellungen aktivieren")
     context = await build_context(day, settings["include_sensitive"])
     prompt = f"""Du bist der lokale Analyse-Assistent von BulletJournal. Erstelle einen kurzen Tagesbericht auf Deutsch. Trenne sauber zwischen Fakten, beobachteten Mustern und Hypothesen. Keine Diagnosen, keine medizinischen Behauptungen. Nutze nur die gelieferten Daten. Weise auf Unsicherheiten hin. Beziehe Ziele und Projekte ein und schlage maximal 3 konkrete Schritte für morgen vor.\n\nDATEN:\n{json.dumps(context, ensure_ascii=False, indent=2)}"""
+    if settings["provider"] == "openrouter":
+        key = _ai_secret("openrouter_api_key")
+        if not key:
+            raise HTTPException(400, "OpenRouter API-Key fehlt – bitte in den Einstellungen hinterlegen")
+        model = settings["openrouter_model"]
+        try:
+            async with httpx.AsyncClient(timeout=120) as client:
+                response = await client.post(
+                    f"{OPENROUTER_BASE_URL}/chat/completions",
+                    headers=_openrouter_headers(key),
+                    json={"model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 1200},
+                )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(502, f"OpenRouter nicht erreichbar: {exc}")
+        if response.status_code != 200:
+            detail = _openrouter_error_text(response)
+            hint = ""
+            if response.status_code == 401: hint = " (API-Key ungültig)"
+            elif response.status_code == 402: hint = " (OpenRouter-Guthaben aufgebraucht)"
+            elif response.status_code == 404: hint = " (Modell nicht gefunden)"
+            elif response.status_code == 429: hint = " (Rate-Limit erreicht)"
+            raise HTTPException(502, f"OpenRouter-Fehler {response.status_code}{hint} fuer Modell '{model}': {detail}")
+        return {"model": model, "provider": "openrouter", "response": _openrouter_text(response.json())}
     try:
         async with httpx.AsyncClient(timeout=90) as client:
             response = await client.post(f"{settings['url']}/api/generate", json={"model": settings["model"], "prompt": prompt, "stream": False})
@@ -1006,7 +1251,7 @@ async def ollama_briefing(day: date):
         raise
     except Exception as exc:
         raise HTTPException(502, f"Ollama request failed: {exc}")
-    return {"model": settings["model"], "response": result.get("response", "")}
+    return {"model": settings["model"], "provider": "ollama", "response": result.get("response", "")}
 
 # Serve frontend in production when present.
 DIST = BASE_DIR / "frontend" / "dist"

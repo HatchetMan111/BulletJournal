@@ -10,7 +10,7 @@
     "privileged": false,
     "interface_port": "8000",
     "documentation": "https://github.com/HatchetMan111/BulletJournal",
-    "description": "BulletJournal Life-OS – persönliches Journaling-System mit Zielen, Kanban, Eisenhower-Matrix, Auswertung, PWA und optionaler lokaler KI (Ollama)",
+    "description": "BulletJournal Life-OS – persönliches Journaling-System mit Zielen, Kanban, Eisenhower-Matrix, Monats-/Jahres-Rückblick mit Streaks, PWA und KI-Briefing (Ollama lokal oder OpenRouter)",
     "install_methods": [
       {
         "type": "default",
