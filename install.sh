@@ -21,7 +21,7 @@
 set -Eeuo pipefail
 
 # ── App-Konstanten ──────────────────────────────────────────────────────────
-INSTALLER_VERSION="2.1.0"
+INSTALLER_VERSION="2.1.1"
 APP_NAME="BulletJournal Life-OS"
 APP_SLUG="bulletjournal"
 APP_PORT="8000"
@@ -570,14 +570,25 @@ verify() {
     ok=0
   fi
 
-  if curl -fsS --max-time 10 "http://${CT_IP}:${APP_PORT}/api/health" >/dev/null; then
+  # Uvicorn braucht nach dem Start ggf. Zeit (Import unter Last) – daher pollen,
+  # bis der Health-Endpunkt antwortet, statt einmalig zu fragen.
+  local api_ready=0
+  for ((i = 1; i <= 45; i++)); do
+    if curl -fsS --max-time 5 "http://${CT_IP}:${APP_PORT}/api/health" >/dev/null 2>&1; then
+      api_ready=1
+      break
+    fi
+    sleep 2
+  done
+  if ((api_ready)); then
     msg_ok "API-Health: http://${CT_IP}:${APP_PORT}/api/health"
   else
-    msg_err "API antwortet nicht auf http://${CT_IP}:${APP_PORT}/api/health"
+    msg_err "API antwortet nicht auf http://${CT_IP}:${APP_PORT}/api/health (90 s gewartet)"
     ok=0
   fi
 
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://${CT_IP}:${APP_PORT}/" || echo "000")
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://${CT_IP}:${APP_PORT}/" || true)
+  code="${code:-000}"
   if [[ "$code" == "200" ]]; then
     body=$(curl -fsS --max-time 10 "http://${CT_IP}:${APP_PORT}/" || true)
     if grep -q 'id="root"' <<<"$body"; then
@@ -592,7 +603,8 @@ verify() {
     fi
     if [[ -z "$APP_PW" ]]; then
       local api_code
-      api_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://${CT_IP}:${APP_PORT}/api/daily/2000-01-01" || echo "000")
+      api_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://${CT_IP}:${APP_PORT}/api/daily/2000-01-01" || true)
+      api_code="${api_code:-000}"
       [[ "$api_code" == "200" ]] || { msg_err "API nicht offen (HTTP $api_code) – unerwarteter Passwortschutz?"; ok=0; }
     fi
   elif [[ "$code" =~ ^(301|302|307|308)$ ]]; then
@@ -600,7 +612,8 @@ verify() {
       msg_ok "Login-Seite wird ausgeliefert (HTTP $code → /login)"
       if [[ -n "$APP_PW" ]]; then
         local api_code
-        api_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://${CT_IP}:${APP_PORT}/api/daily/2000-01-01" || echo "000")
+        api_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://${CT_IP}:${APP_PORT}/api/daily/2000-01-01" || true)
+        api_code="${api_code:-000}"
         [[ "$api_code" == "401" ]] || { msg_err "API erwartet 401 ohne Login, liefert aber HTTP $api_code"; ok=0; }
         msg_ok "Passwortschutz aktiv (API ohne Login: HTTP 401)"
       fi
