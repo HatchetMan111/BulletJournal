@@ -251,7 +251,15 @@ In den Einstellungen der App Ollama aktivieren und URL/Modell konfigurieren.
 
 ## Tests & Verifikation
 
-**Real auf Proxmox VE 9.1.1 getestet (2026-12-21, ProxSmartHome `10.120.1.11`, v2.0.1 / Commit `40ec28b`):**
+**v2.1.0 – Rückblick & OpenRouter (2026-12-22, ProxSmartHome `10.120.1.11`, PVE 9.1.1, Installer v2.1.1 / Commit `ecec5d8`):**
+- **Update CT 119** über den veröffentlichten One-Liner (`--update --id 119`, ohne `--pw`): erster Lauf deckte einen Verify-Race auf (uvicorn-Import dauerte unter Host-Last 52 s, einmaliger HTTP-Check war zu früh) → Installer v2.1.1 pollt API/HTTP bis 90 s; zweiter Lauf **Exit 0**, Passwort + Daten erhalten, `/api/health` = `200` (`version: 2.1.0`, `auth:true`)
+- **`/api/review?start=2026-12-01&end=2026-12-31`** live: 31 Tage, Check-Tag `2026-12-21` mit ✓, `total_checks: 7`, Summen/Streaks korrekt
+- **OpenRouter live vom CT:** `GET /api/ollama/models?provider=openrouter` → `reachable: true`, **488 Modelle**; Settings mit Test-Key → GET/PUT liefert nur `openrouter_key_set: true` + Hinweis `…9999` (Key nie im Klartext), `check-model` mit ungültigem Key → HTTP 401 sauber als `ok:false` gemeldet; danach Einstellungen zurückgesetzt (`provider: ollama`, Key gelöscht)
+- **UI Live (Playwright mit Login):** Rückblick Monat (31 Zellen, ✓ am 21.12., 4 KPIs, Highlights) + Jahr (12 Mini-Monate), Klick auf Tag öffnet Tages-Modal; Einstellungen mit OpenRouter-Umschalter (Key-Feld `type=password`, Modellfeld + Datalist); **alle 12 Seiten + Rückblick-Jahr + Settings-OpenRouter bei 320/360/375/390/414/430 px → 0 Probleme**, keine Konsolenfehler
+- **Reboot-Test nach Update** (`pct reboot 119`): Service `active`, `/` = `302`, `/api/health` = `200` (v2.1.0), Daten erhalten
+- **Lokal:** 25 API-Checks (OpenRouter-Pfad gegen lokalen Mock inkl. Briefing, Modelltest, Key-Maskierung, Export-Redaktion; Review-Streaks/Totals/Validierung), 12 Regression-Checks (Ziele/Projekte/Journal/Matrix-CRUD, Daily-Konvertierung, Export), Playwright-E2E gegen Mock-OpenRouter (Briefing über UI → „MOCK-BRIEFING“, Modelltest ✓, Key-Platzhalter `gespeichert (…1234)`), Mobile-Check 0 Probleme
+
+**v2.0.1 – Basis-Nachweis (2026-12-21, ProxSmartHome `10.120.1.11`, Commit `40ec28b`):**
 - **Frischer Install** über den veröffentlichten One-Liner (`raw.githubusercontent.com/HatchetMan111/BulletJournal/main/install.sh`, Raw-URL HTTP 200, SHA-256 identisch mit lokal) mit `--non-interactive --pw …` → **Exit 0**
 - CT **119** `bulletjournal` @ `10.120.1.232:8000`, Template `debian-13-standard_13.6-1_amd64.tar.zst`, 2 vCPU / 2048 MB / 4 GB Disk
 - `pct config 119`: `hostname: bulletjournal`, `unprivileged: 1`, `onboot: 1`, `features: nesting=1,keyctl=1`, `net0` mit `firewall=1`
