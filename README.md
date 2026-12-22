@@ -2,6 +2,8 @@
 
 Eine selbstgehostete, datenschutzfreundliche Bullet-Journal-Anwendung mit lokaler KI-Unterstützung durch Ollama. Alle Daten bleiben auf deinem Rechner – keine Cloud, keine externen Fonts, kein Tracking.
 
+![BulletJournal Life-OS – Vorschau der Heute-Ansicht mit Tages-Score, Top 3, Zielen, Daily Check, Stimmung und KI-Briefing](docs/preview.png)
+
 ---
 
 ## Installation (Proxmox VE)
@@ -100,6 +102,8 @@ Vorher ggf. Backup über `/api/export` oder `/opt/bulletjournal/data/bulletjourn
 - **Auswertung** mit KPI-Karten (Trend vs. Vorperiode), Balkendiagramm nach Tag/Monat/Jahr (letzte 30 Tage / 12 Monate, horizontal scrollbar), sortierbarer Tabelle, Zieltreue der letzten 4 Wochen
 - **Trends**: Liniendiagramm (30/90/180/365 Tage) für Stimmung, Rating, Produktivität, Energie, Stress, Schlaf, Wasser + 30-Tage-Basislinie + Gewohnheiten
 - **Rückblick (Monat & Jahr)**: Kalender mit **✓ pro Check-Tag** (mind. 1 Daily-Check erledigt, Farbe = Anteil erledigter Checks inkl. eigener Punkte), Monats-/Jahres-Navigation, Jahres-Ansicht mit 12 Mini-Kalendern, **bester & aktueller Streak**, „Was du geschafft hast“-Summen (Laufen, Kraft, Lesen, Checks, Journal) und Highlights im Zeitraum; Tag antippen öffnet direkt den Tages-Editor
+
+![Rückblick: Monatskalender mit Haken an Check-Tagen, Streaks und Erfolgs-Summen](docs/review.png)
 
 ### Journal
 - Schnelleinträge mit Tag und Kategorie (Notiz, Idee, Erkenntnis, Dankbarkeit), Löschen einzelner Einträge
